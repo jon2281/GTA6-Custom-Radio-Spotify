@@ -1,6 +1,6 @@
 # Spotify for GTA6 Custom Radio
 
-[![r3e ZIP downloads](https://img.shields.io/github/downloads/jon2281/GTA6-Custom-Radio-Spotify/r3e/Spotify-Preview3-r3e-1.9.2-Windows-x64.zip?label=r3e%20ZIP%20downloads&displayAssetName=false)](https://api.github.com/repos/jon2281/GTA6-Custom-Radio-Spotify/releases/tags/r3e)
+[![r3e ZIP downloads](https://img.shields.io/github/downloads/jon2281/GTA6-Custom-Radio-Spotify/r3e/Spotify-Preview3-r3e-1.9.2-Windows-x64.zip?label=r3e%20ZIP%20downloads&displayAssetName=false&color=16835b&logo=github)](https://api.github.com/repos/jon2281/GTA6-Custom-Radio-Spotify/releases/tags/r3e)
 
 **[Download the Windows x64 installer ZIP](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/download/r3e/Spotify-Preview3-r3e-1.9.2-Windows-x64.zip)** · [Release notes](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/tag/r3e) · [Source patch](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/download/r3e/Spotify-Preview3-r3e-v1.9.2.patch.txt)
 
