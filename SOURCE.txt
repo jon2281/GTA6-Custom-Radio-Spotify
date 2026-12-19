@@ -1,0 +1,63 @@
+Spotify Preview 3 r3e for GTA6 Custom Radio 1.9.2
+
+This unofficial, Codex-assisted local build combines desktop Spotify game
+audio and Direct playback with the community changes for parked vehicles,
+station transitions, dialogue levels and playback settings. The installer
+applies an offline binary delta to the exact stock Windows plugin. It can
+also apply Source\Preset.txt. The checked installer preset explicitly sets
+spotify_follow_game_radio=1. Installing only the plugin preserves existing
+settings. A missing key retains the older playback behavior.
+ The source patch includes changes and tests
+relative to official v1.9.2. No in-game test results are claimed here.
+
+Upstream source and credits
+---------------------------
+GTA6 Custom Radio by kunaiss and contributors, commit 1611dcc
+https://github.com/kunaiss/GTA-6-Custom-Radio-Station/tree/1611dcc19b1865d064e83963eb59d6f5effb78c9
+
+Original GTA6-FM by mastersword64 and VISE by letilav0
+https://github.com/mastersword64/GTA6-FM
+https://github.com/letilav0/VISE/releases/tag/v0.8.0
+
+Credit to the contributors to the vehicle-entry feature in #89, the native
+settings and audio work by Switchbladd and all contributors in the upstream
+README. See the included notices for radio-native (GPL-3.0-or-later),
+MinHook and VISE. The authors retain their respective rights.
+
+Build the plugin
+----------------
+Use Visual Studio 2022 with C++ and the Windows SDK, CMake 3.24+, Git,
+stable Rust with x86_64-pc-windows-msvc and the VISE 0.8.0 developer SDK.
+Place Spotify-Preview3-r3e-v1.9.2.patch.txt at the root of a clean checkout of
+the upstream commit above. Substitute the directory containing
+lib\cmake\VISE for <sdk-folder>.
+
+git apply --check Spotify-Preview3-r3e-v1.9.2.patch.txt
+git apply Spotify-Preview3-r3e-v1.9.2.patch.txt
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="<sdk-folder>"
+cmake --build build --config Release --target gta6-custom-radio gta6cr_vise_abi
+build\Release\gta6cr_vise_abi.exe build\modules\Release\gta6-custom-radio.asi
+
+Build Setup
+-----------
+From this Source folder in Command Prompt with .NET Framework 4.8 installed,
+run the following command. Keep the resulting EXE beside Spotify-Preview3.delta.
+
+"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /debug- /platform:x64 /target:winexe /r:System.Drawing.dll /r:System.Windows.Forms.dll /out:"..\Spotify Preview 3 Setup.exe" Setup.cs
+
+The binary delta was created with Windows CreateDeltaW, DELTA_FILE_TYPE_RAW,
+default flags, the official Windows ASI as input and the Release ASI as
+target. Setup uses ApplyDeltaW and verifies SHA-256 for the original,
+delta and generated plugin. A fresh compiler run may produce different
+bytes due to timestamps or compiler versions.
+
+SHA-256
+-------
+Official Windows v1.9.2 plugin
+A41FD4230E2A7CC6B7F991A5DDD384E97918FFE9A6D2613EA7121945C79B12E0
+Spotify-Preview3.delta
+A6C655008EE90C943659F44CD6FB7552F7E703A40A7950F78063006639715156
+Preview 3 plugin
+9FA71CBBC884908C2264709D6D55F739B19E7C8BAC821694149F742A1034A54D
+Spotify-Preview3-r3e-v1.9.2.patch.txt
+C3A5F67C6F850AACD8A636D491980D2D909D323A24BC000FB8B6839EECB96DC6
