@@ -16,17 +16,17 @@ An unofficial Windows x64 add-on for [Custom Radio 1.9.2](https://github.com/kun
 
 ## Controls
 
-Under **Playback → Player controls**, queue play/pause, previous or next track, or previous or next source. Actions take effect after you leave the pause menu. The hints follow your control preset. With **Auto**, hold **D-pad Left** for the wheel and use the following buttons.
+Under **Playback → Player controls**, queue play/pause, previous or next track, or previous or next source. Actions take effect after you leave the pause menu. The hints follow your control preset. With **Auto**, **Xbox** or **DualSense**, hold **D-pad Left** to open the wheel on Custom. Release X or Square while the wheel is still open. The on-screen prompts show a tap for next and a hold for previous. Neither stick changes songs. Auto also supports the keyboard.
 
 | Action | Xbox | PlayStation | Keyboard |
 | --- | --- | --- | --- |
-| Next song | Tap Menu | Tap Options | = |
-| Previous song | Tap View | Tap Create | - |
+| Next song | Tap X or Menu | Tap Square or Options | = |
+| Previous song | Hold X for 0.8 s or tap View | Hold Square for 0.8 s or tap Create | - |
 | Play or pause | Hold RS for 2 s | Hold R3 for 2 s | P |
 | Next source | Hold Menu for 4 s | Hold Options for 4 s | . |
 | Previous source | Hold View for 4 s | Hold Create for 4 s | , |
 
-The Custom preset uses your own bindings. Some media controls depend on what the selected app or song supports.
+For repeat, choose **Playback → Player controls → Toggle repeat**, then resume. Select it twice before resuming to cancel. The Custom preset uses your own bindings. Some media controls depend on what the selected app or song supports.
 
 ## DJ & news
 
@@ -43,7 +43,7 @@ Open **Playback → DJ & news** to turn the host on or off, pick a studio voice,
 
 ## Checks and feedback
 
-The public Windows build passed 11 CTest cases, eight isolated integration checks, catalog validation for 135 settings, and a VISE compatibility check. The installer reproduced the plugin and 206 clips in an isolated folder and restored twice. The local R4 build has fed YouTube Music into the game at 48 kHz stereo. Switching between two open players, controller behavior and commentary still need in-game feedback. An earlier private preview demonstrated 48 kHz stereo playback, parked fade, dialogue ducking and DJ clips in-game.
+The public Windows build passed 11 CTest cases, eight isolated integration checks, catalog validation for 135 settings, and a VISE compatibility check. The installer reproduced the plugin and 206 clips in an isolated folder and restored twice. An earlier local R4 build fed YouTube Music into the game at 48 kHz stereo and triggered a local report. Switching between two open players, the new X button timing and commentary still need in-game feedback. An earlier private preview demonstrated 48 kHz stereo playback, parked fade, dialogue ducking and DJ clips in-game.
 
 Please [open an issue](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/issues) with your runner, VISE version, player, input preset, steps and what you heard. Remove personal paths and account information from excerpts. Never share browser profiles, passwords or session files.
 

@@ -551,10 +551,17 @@ index 0000000000000000000000000000000000000000..a3ff8d47e24bb4c9c28eb7a6feea1b64
 +};
 +} // namespace fm::dj
 diff --git a/src/menu_catalog.inc b/src/menu_catalog.inc
-index e8e60264bc5352d3eade502bdc53cdf114a7414c..e9c2daa10acc2a76c0be860f739b993503a9e275 100644
+index e8e60264bc5352d3eade502bdc53cdf114a7414c..d9d9b003afcad9d9bbe7606e3db227ed7c9abe76 100644
 --- a/src/menu_catalog.inc
 +++ b/src/menu_catalog.inc
-@@ -7,7 +7,7 @@
+@@ -1,13 +1,13 @@
+ {"volume","Volume","Playback & volume","90","int","",0,100,false,Tier::regular,"Adjust the volume of Custom Radio.","With game audio, a built-in station at 100% is about as loud as Custom Radio at 90%. This varies by song."},
+ {"game_radio_volume","Built-in stations volume","Playback & volume","100","int","",0,100,false,Tier::regular,"Adjust the volume of built-in stations only.","100% keeps the original volume. The Media slider still applies."},
+ {"shuffle","Shuffle","Playback & volume","1","bool","",0,0,false,Tier::regular,"Play local, YouTube and Plex songs in random order.","Spotify follows this setting if its player supports shuffle."},
+-{"repeat_count","Repeat times","Playback & volume","1","int","",0,99,false,Tier::regular,"Set how many more times a song plays when you repeat it.","Hold R3 on the wheel to repeat (X / Square or [ with a controls preset). 0 repeats it until you repeat again or change the song. Works with Spotify, Apple Music and TIDAL too."},
++{"repeat_count","Repeat times","Playback & volume","1","int","",0,99,false,Tier::regular,"Set how many more times a song plays when you repeat it.","Choose Toggle repeat in Player controls or use your assigned shortcut. 0 repeats it until you repeat again or change the song. Works with Spotify, Apple Music and TIDAL too."},
+ {"radio_clock","Radio Clock","Playback & volume","1","bool","",0,0,false,Tier::regular,"Let songs continue when you tune away or move out of range.","The clock runs even with the radio off. Pausing stops it.\n\nDoes not affect Spotify or live streams."},
+ {"pause_when_unfocused","Pause when unfocused","Playback & volume","0","bool","",0,0,false,Tier::regular,"Pause Custom Radio when you switch to another app."},
  {"level_songs","Even out song volume","Playback & volume","1","bool","",0,0,false,Tier::regular,"Reduce volume differences between songs.","Applies to local, YouTube and Plex music from the next track. Spotify uses its own volume settings."},
  {"mode","Station activation mode","Playback & volume","wheel","choice","wheel|hotkey|radio_off",0,0,true,Tier::ini,"Choose Custom on the wheel, by shortcut, or when Radio Off is selected."},
  {"station_name","Station name","Wheel & appearance","Custom","text","",0,0,false,Tier::regular,"Change the name shown on the radio wheel.","Reopen the radio wheel to see the new name."},
@@ -615,36 +622,37 @@ index e8e60264bc5352d3eade502bdc53cdf114a7414c..e9c2daa10acc2a76c0be860f739b9935
  {"soloist_volume_mode","Soloist volume mode","Music sources","limit","choice","limit|unmanaged|fixed",0,0,false,Tier::advanced,"Limit only lowers. Unmanaged leaves the app alone. Fixed can raise it.","Fixed applies the saved target on startup or a change. Lower your listening volume before choosing Fixed. Manual app changes take priority."},
  {"soloist_game_volume","Soloist in-app volume","Music sources","75","int","",0,100,false,Tier::advanced,"Start low. High levels can distort audio and damage hearing.","75% is a quality reference. No percentage guarantees safe listening. This saved target may differ from the actual app level. Limit only lowers. Fixed can raise it."},
 diff --git a/src/menu_integration.inc b/src/menu_integration.inc
-index 85ddb06bb2f5a80572e66f9951785754cf911391..31341d7119f6d0357dd2ac5ac0eca02f1f639c98 100644
+index 85ddb06bb2f5a80572e66f9951785754cf911391..d4316a1001c1a0bf1fa160417fb9c6ecb9ebd9fd 100644
 --- a/src/menu_integration.inc
 +++ b/src/menu_integration.inc
-@@ -1,4 +1,25 @@
+@@ -1,4 +1,26 @@
  // Game tick integration. All UI, persistence and source mutations are serialized on the tick.
 +using fm::menu::MenuNextTrack;
 +using fm::menu::MenuPrevTrack;
 +using fm::menu::MenuPlayPause;
 +using fm::menu::MenuNextSource;
 +using fm::menu::MenuPrevSource;
++using fm::menu::MenuRepeat;
 +std::atomic<unsigned> g_menu_transport{0};
 +// Wait for an unpaused tick so the game's own pause logic cannot undo a button press.
 +static std::string queue_menu_transport(fm::menu::TransportCommand command) {
 +    unsigned before=g_menu_transport.load();
 +    for(;;){
 +        unsigned next=before;
-+        if(command==MenuPlayPause) next^=MenuPlayPause;
++        if(command==MenuPlayPause || command==MenuRepeat) next^=command;
 +        else if(command==MenuNextTrack || command==MenuPrevTrack)
 +            next=(before & ~(MenuNextTrack|MenuPrevTrack)) | command;
 +        else if(command==MenuNextSource || command==MenuPrevSource)
 +            next=(before & ~(MenuNextSource|MenuPrevSource)) | command;
 +        else return "Unknown player action.";
 +        if(g_menu_transport.compare_exchange_weak(before,next))
-+            return (next & command) ? "Queued for when you resume." : "Play / pause cancelled.";
++            return (next & command) ? "Queued for when you resume." : (command==MenuRepeat?"Repeat cancelled.":"Play / pause cancelled.");
 +    }
 +}
  std::string key_label(int vk) {
      if (!vk)
          return "Off";
-@@ -269,8 +290,33 @@ void VolumeSaves::flush(uint64_t now,bool force){
+@@ -269,8 +291,33 @@ void VolumeSaves::flush(uint64_t now,bool force){
  }
  
  #include "menu_local_files.inc"
@@ -733,7 +741,7 @@ index 2e5d87d5a04df94a8c92e394ddf29d1b0938c65a..77a7e04f199f75fc9e09eb5b2f53a76d
      bool youtube=false;
      std::string return_id,focus_id;
 diff --git a/src/menu_native.inc b/src/menu_native.inc
-index 94e54f7cc7b454e7294e892aa20448bdeadf695a..b157237f51f94ed76c0fd3a506a9f982f15acc34 100644
+index 94e54f7cc7b454e7294e892aa20448bdeadf695a..8d5236083d6bd128895f134e22552a1de80fd199 100644
 --- a/src/menu_native.inc
 +++ b/src/menu_native.inc
 @@ -98,7 +98,7 @@ constexpr int full_scale=100;
@@ -781,7 +789,18 @@ index 94e54f7cc7b454e7294e892aa20448bdeadf695a..b157237f51f94ed76c0fd3a506a9f982
              if(f->key=="button_names")section=short_tab(groups[appearance_tab]);
              auto label=p?std::string(p->label):f->label;
              if(f->key=="volume")label="Custom Radio";
-@@ -263,8 +285,28 @@ void NativePane::refresh(){
+@@ -230,6 +252,10 @@ void NativePane::refresh(){
+             };
+             const bool original_text=(key=="station_name" || key=="song_lines") && value("custom_text")=="0";
+             if(enabled && !original_text)paragraph(f->note);
++            if(key=="pad_wheel_next_track" || key=="pad_wheel_prev_track"){
++                const auto quick=menu.song_shortcut(key=="pad_wheel_next_track");
++                if(!quick.empty())paragraph("On Custom, hold D-pad Left and "+quick+" or tap "+button(key.c_str())+".");
++            }
+             if(key=="wheel_volume"){
+                 paragraph("Volume up: "+button("pad_wheel_vol_up")+
+                     "\nVolume down: "+button("pad_wheel_vol_down")+
+@@ -263,8 +289,28 @@ void NativePane::refresh(){
                          "Choose Limit or Fixed to manage the app volume.");
                  else if(key=="level_target" || key=="level_mode")
                      paragraph("Turn on \"Even out song volume\" in Playback.");
@@ -811,7 +830,7 @@ index 94e54f7cc7b454e7294e892aa20448bdeadf695a..b157237f51f94ed76c0fd3a506a9f982
                  else if(key.starts_with("spotify_") && upper(value("spotify_player"))=="BROWSER")
                      paragraph("Set Player to Automatic or Desktop app.");
                  else if(key.starts_with("youtube_preload") && std::atoi(value("youtube_cache_mb").c_str())<=0)
-@@ -318,7 +360,11 @@ void NativePane::refresh(){
+@@ -318,7 +364,11 @@ void NativePane::refresh(){
                      minimum=int(std::round(f->low*scale));
                      max=int(std::round(f->high*scale))-minimum;
                      now=std::clamp(int(std::round(x*scale))-minimum,0,max);
@@ -824,7 +843,7 @@ index 94e54f7cc7b454e7294e892aa20448bdeadf695a..b157237f51f94ed76c0fd3a506a9f982
                  }
                  if(cache_size(*f)){
                      // Give ordinary caches useful pointer travel. Expand for
-@@ -337,13 +383,22 @@ void NativePane::refresh(){
+@@ -337,13 +387,22 @@ void NativePane::refresh(){
                      stride=50;
                      if(enabled)paragraph("Current: "+display+" of "+std::to_string(cache)+" MiB cache"
                          "\nSelect to enter an exact size.");
@@ -848,7 +867,7 @@ index 94e54f7cc7b454e7294e892aa20448bdeadf695a..b157237f51f94ed76c0fd3a506a9f982
                  if(v!=menu.setting(*f) && menu.pending_slider!=f)
                      paragraph("The closest allowed value is shown. Your original setting has not changed.");
              }else{
-@@ -358,13 +413,23 @@ void NativePane::refresh(){
+@@ -358,13 +417,23 @@ void NativePane::refresh(){
                  modified=true;
                  if(enabled)rows.back().flags|=NativeRow::reset;
              }
@@ -873,7 +892,7 @@ index 94e54f7cc7b454e7294e892aa20448bdeadf695a..b157237f51f94ed76c0fd3a506a9f982
      roots=unsigned(rows.size());
      if(page!=Page::root && current_tab>=0)context_rows();
  }
-@@ -428,6 +493,11 @@ void NativePane::load_library(){
+@@ -428,6 +497,11 @@ void NativePane::load_library(){
  static constexpr int library_window=128;
  void NativePane::context_rows(){
      if(page==Page::value){draft_rows();return;}
@@ -885,7 +904,7 @@ index 94e54f7cc7b454e7294e892aa20448bdeadf695a..b157237f51f94ed76c0fd3a506a9f982
      auto& lib=youtube?links:files;
      const std::string title=youtube?"YouTube links":"Local files";
      if(page==Page::library){
-@@ -665,7 +735,15 @@ bool NativePane::apply(unsigned ix,int value,uint32_t token){
+@@ -665,7 +739,15 @@ bool NativePane::apply(unsigned ix,int value,uint32_t token){
      if(menu.pending_slider && menu.pending_slider!=f)menu.flush_slider();
      feedback=id; menu.message.clear();
  
@@ -1014,6 +1033,28 @@ index 5ab76205bc0b99b3310133feb4f693f1a2345b7c..88b68dbcbb5aeffa09dc54c5cfbdc2c9
          case 6: case 7: case 8: case 9:
              model.command(e.kind,e.row,e.token);break;
          }
+diff --git a/src/menu_settings.cpp b/src/menu_settings.cpp
+index f840a4e85a806540660c374a410cd04a4c36967f..6fe59b4fed8931fcdc97ee17d006ef6729710635 100644
+--- a/src/menu_settings.cpp
++++ b/src/menu_settings.cpp
+@@ -329,7 +329,7 @@ const std::vector<ControlsPreset> &controls_presets() {
+         const std::vector<std::pair<std::string, std::string>> pad = {
+             {"pad_wheel_next_track", "START"}, {"pad_wheel_prev_track", "BACK"}, {"pad_wheel_vol_up", "Y"},
+             {"pad_wheel_vol_down", "B"}, {"pad_wheel_hold_next_source", "START"},
+-            {"pad_wheel_hold_prev_source", "BACK"}, {"pad_wheel_pause", "RS"}, {"pad_wheel_hold_repeat", "X"}};
++            {"pad_wheel_hold_prev_source", "BACK"}, {"pad_wheel_pause", "RS"}, {"pad_wheel_hold_repeat", ""}};
+         const std::vector<std::pair<std::string, std::string>> keys = {
+             // Fits a 60% keyboard (no Pause, Home, End, Page or arrow keys) and stays clear of the
+             // Vodka runner's keys. Songs on = / - and sources on . / , as GTA V's song and station keys.
+@@ -348,7 +348,7 @@ const std::vector<ControlsPreset> &controls_presets() {
+              {{"pad_wheel_next_track", "OPTIONS"}, {"pad_wheel_prev_track", "CREATE"}, {"pad_wheel_vol_up", "TRIANGLE"},
+               {"pad_wheel_vol_down", "CIRCLE"}, {"pad_wheel_hold_next_source", "OPTIONS"},
+               {"pad_wheel_hold_prev_source", "CREATE"}, {"pad_wheel_pause", "R3"},
+-              {"pad_wheel_hold_repeat", "SQUARE"}}},
++              {"pad_wheel_hold_repeat", ""}}},
+             {"keyboard", keys},
+         };
+         std::vector<ControlsPreset> out;
 diff --git a/src/menu_shared_pause.hpp b/src/menu_shared_pause.hpp
 index f8dd4ddbaba827e4bea504f9d4cfd7543756e690..cf086f87daebb3fbd2f56830c980c9eadda26073 100644
 --- a/src/menu_shared_pause.hpp
@@ -1051,7 +1092,7 @@ index e6c323f65b54e67b98696cf6396c70d311f38128..24b73a0d5b9f7e3a6fc4c9c9cc59be99
          g_engine.visible_count()==1 && !g_has_local)
          g_has_local = g_engine.add_station({L"Local Music",""}) >= 0;
 diff --git a/src/menu_ui.cpp b/src/menu_ui.cpp
-index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386be88a3d70 100644
+index eeef0a67158ab810d9829c4e3af8478a0904a0b9..0c70f59988a8f3cb7fbeb85106f21f773c345a81 100644
 --- a/src/menu_ui.cpp
 +++ b/src/menu_ui.cpp
 @@ -36,6 +36,12 @@ static constexpr Binding bindings[] = {
@@ -1204,7 +1245,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
      if (f.key == "world_genre" || f.key == "world_share" || f.key == "music_boost") {
          if (audio_path() != AudioPath::game) return false;
          if (f.key == "world_share") return upper(get("world_genre")) == "ANY";
-@@ -323,6 +387,45 @@ int Menu::binding_names() const {
+@@ -323,6 +387,59 @@ int Menu::binding_names() const {
      const auto *p = controls_preset(setting(*field("controls_preset")));
      return !p ? -1 : p->name == "xbox" ? 1 : p->name == "dualsense" ? 0 : -1;
  }
@@ -1216,12 +1257,19 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
 +    {MenuPlayPause,"player.pause","Play / pause","key_pause","pad_wheel_pause","pause_hold_seconds","pad_pause"},
 +    {MenuNextTrack,"player.next","Next song","key_next_track","pad_wheel_next_track",nullptr,"pad_next_track"},
 +    {MenuPrevTrack,"player.prev","Previous song","key_prev_track","pad_wheel_prev_track",nullptr,"pad_prev_track"},
++    {MenuRepeat,"player.repeat","Toggle repeat","key_repeat","pad_wheel_hold_repeat","repeat_hold_seconds","pad_repeat"},
 +    {MenuNextSource,"player.next_source","Next source","key_next_source","pad_wheel_hold_next_source","source_hold_seconds","pad_next_source"},
 +    {MenuPrevSource,"player.prev_source","Previous source","key_prev_source","pad_wheel_hold_prev_source","source_hold_seconds","pad_prev_source"}
 +};
 +static const TransportItem *playback_action(const std::string &id) {
 +    for (const auto &action:playback_actions) if (id==action.id) return &action;
 +    return nullptr;
++}
++std::string Menu::song_shortcut(bool next) const {
++    const auto *p=controls_preset(setting(*field("controls_preset")));
++    if(!p || p->name=="keyboard")return {};
++    std::string key=binding_xbox()?"X":"Square";
++    return next?"tap "+key:"hold "+key+" for 0.8 s";
 +}
 +std::string Menu::transport_help(TransportCommand command) const {
 +    auto binding=[&](const char *key) {
@@ -1232,6 +1280,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
 +    for (const auto &a:playback_actions) if (a.command==command) {
 +        std::string help=binding_xbox() ? "Press A" : "Press Cross";
 +        help+=", press Enter or click. Applies on Custom when you resume.";
++        if(command==MenuRepeat)help+=" Select again before resuming to cancel.";
 +        const auto keyboard=binding(a.keyboard), direct=binding(a.anytime), wheel=binding(a.wheel);
 +        if (!keyboard.empty()) help+="\n\nKeyboard: "+keyboard;
 +        if (!direct.empty()) help+="\nController: "+direct;
@@ -1239,7 +1288,13 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
 +            help+="\nController: Hold D-pad Left, then ";
 +            if (a.hold && std::strtod(setting(*field(a.hold)).c_str(),nullptr)>0.0)
 +                help+="hold "+wheel+" for "+setting(*field(a.hold))+" s.";
-+            else help+="tap "+wheel+".";
++            else {
++                if(command==MenuNextTrack || command==MenuPrevTrack) {
++                    auto quick=song_shortcut(command==MenuNextTrack);
++                    if(!quick.empty())help+=quick+" or ";
++                }
++                help+="tap "+wheel+".";
++            }
 +        }
 +        if (command==MenuNextSource && !binding("pad_wheel_source").empty())
 +            help+="\nController: Hold D-pad Left, then tap "+binding("pad_wheel_source")+".";
@@ -1250,7 +1305,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
  bool Menu::binding_xbox() const {
      const int names = binding_names();
      return names >= 0 ? names == 1 : act.xbox_prompts && act.xbox_prompts();
-@@ -458,6 +561,7 @@ Menu::Rows Menu::rows() const {
+@@ -458,6 +575,7 @@ Menu::Rows Menu::rows() const {
      }
      if (page==4 && !advanced && group==advanced_title) {
          for (const auto &g : categories(true)) add(g,g);
@@ -1258,7 +1313,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
          return result;
      }
      if (page == 4) {
-@@ -476,10 +580,13 @@ Menu::Rows Menu::rows() const {
+@@ -476,10 +594,13 @@ Menu::Rows Menu::rows() const {
              }
          }
          for (auto &f : fields())
@@ -1273,7 +1328,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
      }
      if (page == 8) {
          auto tier = advanced ? Tier::advanced : Tier::regular;
-@@ -524,6 +631,10 @@ Menu::Rows Menu::rows() const {
+@@ -524,6 +645,10 @@ Menu::Rows Menu::rows() const {
          add("Keep file","keep");
          add("Delete file","delete");
      }
@@ -1284,7 +1339,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
      return result;
  }
  int Menu::first_visible(int total) const {
-@@ -637,6 +748,8 @@ void Menu::back() {
+@@ -637,6 +762,8 @@ void Menu::back() {
          index=files ? 0 : 1;
      } else if (page==local_confirm) {
          go(local_list,local_index);
@@ -1293,7 +1348,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
      } else if (page == 6)
          go(2,link_index);
      else if (page == 9)
-@@ -671,7 +784,7 @@ void Menu::change(int d) {
+@@ -671,7 +798,7 @@ void Menu::change(int d) {
          if (pending_slider && pending_slider!=f) flush_slider();
          const auto &visible=numeric_value(*f);
          const double value=std::strtod((valid(*f,visible) ? visible : f->def).c_str(),nullptr);
@@ -1302,7 +1357,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
          if (next==visible) return;
          pending_slider=f;
          pending_value=next;
-@@ -868,13 +981,25 @@ void Menu::choose() {
+@@ -868,13 +995,25 @@ void Menu::choose() {
      } else if (page==9) {
          if (id=="@custom") { draft=original; fine=false; replace_input=true; go(5); }
          else { draft=id; save(); }
@@ -1328,7 +1383,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
          }
          if (!loaded) {
              message = "Reopen the menu to load settings first.";
-@@ -964,7 +1089,8 @@ View Menu::view(unsigned long long now) const {
+@@ -964,7 +1103,8 @@ View Menu::view(unsigned long long now) const {
      static const char *titles[] = {"", "", "YouTube Links", "", "", "", "", "Advanced settings", ""};
      v.title = page == 4 ? group : page == 5 ? (specific_genre ? "Choose a genre" : spec->label)
                : page == 9 ? spec->label : page == 6 ? linkname : page == 8 ? binding_title
@@ -1338,7 +1393,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
      v.detail=page==2 ? "Select a link to check its status, retry it or remove it."
               : page==4 && group==advanced_title ? "Choose a category for its advanced settings."
               : page==8 ? "Choose which device to rebind."
-@@ -993,6 +1119,9 @@ View Menu::view(unsigned long long now) const {
+@@ -993,6 +1133,9 @@ View Menu::view(unsigned long long now) const {
          else if (v.selected==1) v.description="Rescans the music folder for added or removed files.";
          else {v.description="Select to manage this file."; v.detail=r[v.selected].id;}
          if (r.size()==2) v.note="No playable files found in the music folder.";
@@ -1348,7 +1403,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
      } else if (page==local_confirm) {
          v.description="Moves this file out of the music library.";
          v.detail=local_path;
-@@ -1008,6 +1137,14 @@ View Menu::view(unsigned long long now) const {
+@@ -1008,6 +1151,14 @@ View Menu::view(unsigned long long now) const {
      if ((page == 4 || page == 8) && !r.empty()) {
          const auto &id = r[v.selected].id;
          const bool binding = id.starts_with('@');
@@ -1363,7 +1418,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
          if (id=="@files") v.description="Browse songs, remove a song or open the music folder.";
          if (id=="@links") {
              v.description="View, add or remove YouTube and YouTube Music links.";
-@@ -1032,6 +1169,7 @@ View Menu::view(unsigned long long now) const {
+@@ -1032,6 +1183,7 @@ View Menu::view(unsigned long long now) const {
              if (page == 4) {
                  v.slider_default=loaded && !binding && percent(*f);
                  v.detail = binding             ? "Select a device, record a shortcut, then select Save."
@@ -1372,7 +1427,7 @@ index eeef0a67158ab810d9829c4e3af8478a0904a0b9..8f85beb9464d6277b1a65b720f48386b
                             : cache_size(*f) ? "Select a preset or enter an exact size."
                             : numeric(*f) ? (percent(*f) ? "Drag or use A/D or D-pad Left/Right. Saves automatically."
 diff --git a/src/menu_ui.hpp b/src/menu_ui.hpp
-index d684b7f0e5e7fe1dfd288056bc3543c13c5214ab..7607675b188741728bde63ae9eb7a2cf65649dc3 100644
+index d684b7f0e5e7fe1dfd288056bc3543c13c5214ab..91270046954cfdc548ac28781752971e59c49ba0 100644
 --- a/src/menu_ui.hpp
 +++ b/src/menu_ui.hpp
 @@ -9,7 +9,11 @@ struct SettingEdit {
@@ -1380,7 +1435,7 @@ index d684b7f0e5e7fe1dfd288056bc3543c13c5214ab..7607675b188741728bde63ae9eb7a2cf
      std::string before, after;
  };
 +enum TransportCommand : unsigned {
-+    MenuNextTrack = 1u, MenuPrevTrack = 2u, MenuPlayPause = 4u, MenuNextSource = 8u, MenuPrevSource = 16u
++    MenuNextTrack = 1u, MenuPrevTrack = 2u, MenuPlayPause = 4u, MenuNextSource = 8u, MenuPrevSource = 16u, MenuRepeat = 32u
 +};
  struct Actions {
 +    std::function<std::string(TransportCommand)> transport;
@@ -1396,7 +1451,7 @@ index d684b7f0e5e7fe1dfd288056bc3543c13c5214ab..7607675b188741728bde63ae9eb7a2cf
  };
  enum class Footer { rows, reset, inline_reset, minus, plus };
  constexpr bool on_stepper(Footer f) { return f == Footer::minus || f == Footer::plus; }
-@@ -205,13 +211,14 @@ struct Menu {
+@@ -205,13 +211,15 @@ struct Menu {
      };
      Rows rows() const;
      void refresh_local_files();
@@ -1409,6 +1464,7 @@ index d684b7f0e5e7fe1dfd288056bc3543c13c5214ab..7607675b188741728bde63ae9eb7a2cf
      const std::string &setting(const Field &) const;
      std::string display(const Field &,const std::string &) const;
 +    std::string transport_help(TransportCommand) const;
++    std::string song_shortcut(bool next) const;
      int first_visible(int total) const;
      void select_row(int next,int total);
      std::vector<std::string> categories(bool advanced_only) const;
@@ -1488,7 +1544,7 @@ index 0000000000000000000000000000000000000000..dbb5e10a4414822bd3959dc8c1dbf437
 +};
 +} // namespace fm
 diff --git a/src/plugin.cpp b/src/plugin.cpp
-index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e7c6f7e04 100644
+index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..596c7942dd9b5a4a21a21e69f7bfd6a78c310bbf 100644
 --- a/src/plugin.cpp
 +++ b/src/plugin.cpp
 @@ -22,6 +22,7 @@
@@ -1541,6 +1597,19 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      bool play_outside = true;                         // keep playing from the car after getting out
      float outside_range = 35.0f;                      // metres until it fades out
      float outside_volume = 0.7f;                      // level just outside the car
+@@ -246,10 +268,10 @@ const char kDefaultIni[] =
+     ";              buttons); the controls box shows the device you used last, switching live\n"
+     ";   xbox       Xbox controller wheel controls only, for the hold D-pad Left radio wheel:\n"
+     ";              tap Menu / View = next / previous song, hold them = next / previous source,\n"
+-    ";              hold RS (R3) = play / pause, hold X = repeat song, Y / B volume, RT / LT seek.\n"
++    ";              hold RS (R3) = play / pause, tap X = next song, hold X 0.8s = previous, Y / B volume, RT / LT seek.\n"
+     ";              Right thumb only: no D-pad, bumpers (stations) or A (radio on / off)\n"
+     ";   dualsense  the same buttons on a DualSense / DualShock: Options / Create songs (tap) and\n"
+-    ";              sources (hold), hold R3 play / pause, hold Square repeat, Triangle / Circle\n"
++    ";              sources (hold), hold R3 play / pause, tap/hold Square for next/previous, Triangle / Circle\n"
+     ";              volume, R2 / L2 seek\n"
+     ";   keyboard   keyboard shortcuts only, for any keyboard (60% too): = / - songs, . / , source,\n"
+     ";              P play / pause, [ repeat, 0 / 9 volume, O / U seek on the wheel; controller\n"
 @@ -267,9 +289,9 @@ const char kDefaultIni[] =
      "mode=wheel\n"
      "; wheel mode: name shown on the radio wheel\n"
@@ -1622,7 +1691,49 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
          else if (k == "GAME_SOUND") c.game_sound = atoi(v.c_str()) != 0;
          else if (k == "PLAY_FROM_RADIOS") c.play_from_radios = atoi(v.c_str()) != 0;
          else if (k == "RADIO_RANGE") c.radio_range = bounded_setting("radio_range", v, c.radio_range);
-@@ -1981,6 +2035,66 @@ constexpr uint32_t kRadioOffHash = 0x077E9145u;   // joaat("OFF"), per VISE RE d
+@@ -1609,8 +1663,11 @@ static int track_step(bool next,bool previous,bool custom_wheel,uint64_t seen,ui
+     return int(next)-int(previous);
+ }
+ // Hold actions on the open wheel, and the song taps that share their buttons.
++static bool wheel_song_shortcuts() {
++    return g_cfg.controls_device==2 || g_cfg.controls_device==3; // pad presets or Auto
++}
+ struct WheelHolds {
+-    fm::WheelHold next_song,prev_song,next_source,prev_source,pause,repeat;
++    fm::WheelHold next_song,prev_song,next_source,prev_source,pause,repeat,skip;
+     struct Fired {bool next_song=false,prev_song=false,next_source=false,prev_source=false,pause=false,repeat=false;};
+     Fired poll(bool open,WORD pad,uint64_t now) {
+         auto ms=[](float s){return uint64_t(std::lround(std::clamp(s,0.f,10.f)*1000));};
+@@ -1638,6 +1695,12 @@ struct WheelHolds {
+             f.pause=held(pause,g_cfg.pad_wheel_pause,pause_ms) && g_cfg.pad_pause!=g_cfg.pad_wheel_pause;
+             f.repeat=held(repeat,g_cfg.pad_wheel_hold_repeat,repeat_ms);
+         }
++        // Only a fresh press on the open Custom wheel counts. A hold consumes the tap.
++        const bool enabled=wheel_song_shortcuts();
++        const auto song=skip.poll(XINPUT_GAMEPAD_X,true,true,800,open && enabled &&
++                                  !(pad & (XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER)),pad,now);
++        f.next_song |= song==G::tap;
++        f.prev_song |= song==G::hold;
+         return f;
+     }
+ };
+@@ -1881,8 +1944,13 @@ std::vector<fm::ControlHint> controls_list(bool in_car_custom, bool speaker = fa
+                  0,pad_name(g_cfg.pad_wheel_pause));
+         if(g_cfg.pad_wheel_hold_repeat)
+             bind(fm::hold_label("Repeat song",g_cfg.repeat_hold_seconds),0,pad_name(g_cfg.pad_wheel_hold_repeat));
+-        bind("Next song",g_cfg.key_next_track,either(g_cfg.pad_wheel_next_track,g_cfg.pad_next_track));
+-        bind("Previous song",g_cfg.key_prev_track,either(g_cfg.pad_wheel_prev_track,g_cfg.pad_prev_track));
++        if(wheel_song_shortcuts() && device!=1) {
++            bind("Next song (tap)",0,pad_name(XINPUT_GAMEPAD_X));
++            bind("Previous song (hold 0.8s)",0,pad_name(XINPUT_GAMEPAD_X));
++        } else {
++            bind("Next song",g_cfg.key_next_track,either(g_cfg.pad_wheel_next_track,g_cfg.pad_next_track));
++            bind("Previous song",g_cfg.key_prev_track,either(g_cfg.pad_wheel_prev_track,g_cfg.pad_prev_track));
++        }
+         bind("Seek forward",g_cfg.key_scrub_fwd,xbox_names()?"RT":"R2");
+         bind("Seek back",g_cfg.key_scrub_back,xbox_names()?"LT":"L2");
+     }
+@@ -1981,6 +2049,66 @@ constexpr uint32_t kRadioOffHash = 0x077E9145u;   // joaat("OFF"), per VISE RE d
  
  bool same(const vise::NativeHandle& a, const vise::NativeHandle& b) { return a.lo == b.lo && a.hi == b.hi; }
  
@@ -1689,7 +1800,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
  // Custom plays your music in place of a hidden song of the game's. When that song ends, the game leaves 0.3 to 0.8 s
  // without any sound before the next one: a hole in the middle of your music. So it never ends: it is taken back, which
  // costs about 0.1 s, in a moment when your music is quiet (between two of your songs, most of the time).
-@@ -2292,38 +2406,6 @@ void pause_menu_frame()
+@@ -2292,38 +2420,6 @@ void pause_menu_frame()
      service_pause_menu(true, game_focused());
  }
  
@@ -1728,7 +1839,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
  // remember_position: keep the song and place in state.ini (#94).
  void remember_position(bool now)
  {
-@@ -2356,7 +2438,6 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2356,7 +2452,6 @@ void VISE_CALL on_tick(void*, double dt)
      flush_log_to_host();
      if (!g_engine_started) return;
      g_last_tick_ms = GetTickCount64();
@@ -1736,7 +1847,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
  
      const vise::game::NativeInvoker inv(g_host);
  
-@@ -2386,7 +2467,8 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2386,7 +2481,8 @@ void VISE_CALL on_tick(void*, double dt)
      {
          const int32_t gt = inv.call<int32_t>(N::MISC::GET_GAME_TIMER);
          const float ft = inv.call<float>(N::MISC::GET_FRAME_TIME);
@@ -1746,7 +1857,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
              g_restore_pending = true;
              g_restore_wait = 0.0;
              logf("custom-radio: new game session detected");
-@@ -2448,12 +2530,22 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2448,12 +2544,22 @@ void VISE_CALL on_tick(void*, double dt)
      // Still sample edges while paused so closing Settings cannot replay them.
      static PlaybackGate playback_gate;
      const bool input=playback_gate.sample(playback_input_allowed(focused,g_game_paused,native),g_pad_now);
@@ -1774,7 +1885,16 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      const bool k_up = (g_keys.pressed(g_cfg.key_vol_up, focused) || pad_combo(g_cfg.pad_vol_up)) && input;
      const bool k_down = (g_keys.pressed(g_cfg.key_vol_down, focused) || pad_combo(g_cfg.pad_vol_down)) && input;
      const bool k_shuffle = (g_keys.pressed(g_cfg.key_shuffle, focused) || pad_combo(g_cfg.pad_shuffle)) && input;
-@@ -2612,16 +2704,33 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2490,7 +2596,7 @@ void VISE_CALL on_tick(void*, double dt)
+         logf("custom-radio: shuffle %s", g_cfg.shuffle ? "on" : "off");
+         note(g_cfg.shuffle ? "Shuffle on" : "Shuffle off");
+     }
+-    if (k_repeat) toggle_repeat("shortcut");
++    if (k_repeat || (transport & MenuRepeat)) toggle_repeat((transport & MenuRepeat)?"player controls":"shortcut");
+ 
+     if (k_toggle && !g_cfg.radio_off_mode) {
+         g_custom_on = !g_custom_on;
+@@ -2612,16 +2718,33 @@ void VISE_CALL on_tick(void*, double dt)
      static vise::NativeHandle previous_car{};
      const bool same_car = in_vehicle && same(veh,previous_car);
      static VehicleMusic music;
@@ -1811,7 +1931,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      previous_car = veh;
      const auto prior_station = g_last_station_hash;
      const bool radio_was_off = g_radio_on_last == 0;
-@@ -2640,8 +2749,7 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2640,8 +2763,7 @@ void VISE_CALL on_tick(void*, double dt)
              const bool on = inv.call<bool>(N::AUDIO::_GET_ENTITY_RADIO_IS_ON, veh);
              if ((int)on != g_radio_on_last) {
                  logf("custom-radio: car radio %s", on ? "on" : "off");
@@ -1821,7 +1941,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
                  if (on && g_radio_on_last == 0 && g_cfg.now_playing) g_np_radio_ms = GetTickCount64();
                  if (!on) g_np_radio_ms = 0;
                  g_radio_on_last = on;
-@@ -2676,7 +2784,8 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2676,7 +2798,8 @@ void VISE_CALL on_tick(void*, double dt)
                  }
              }
              const bool radio_off = !on;
@@ -1831,7 +1951,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
              // The wheel's song lines: only this vehicle, and only while its radio plays Custom.
              fm::song_hook_set_player_vehicle(veh.lo, veh.hi);
              if (h == fm::kCustomHash && !radio_off) fm::song_hook_set_vehicle(veh.lo, veh.hi);
-@@ -2730,6 +2839,15 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2730,6 +2853,15 @@ void VISE_CALL on_tick(void*, double dt)
          selected = g_custom_on;
      }
  
@@ -1847,7 +1967,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      g_custom_live = selected && in_vehicle;
      const auto seen=std::max(fm::song_hook_last_call_ms(),fm::text_hook_wheel_open_ms());
      const auto radio_seen=fm::song_hook_last_radio_answer_ms();
-@@ -2806,26 +2924,52 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2806,26 +2938,52 @@ void VISE_CALL on_tick(void*, double dt)
      bool outside = false;
      float gain = 1.0f;
      int src_kind = 0;           // where Custom is heard from: 1 = the car (from outside), 2 = a radio object
@@ -1905,7 +2025,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
          const bool engine = exists && inv.call<bool>(N::VEHICLE::GET_IS_VEHICLE_ENGINE_RUNNING, g_custom_veh);
          const bool on = exists && inv.call<bool>(N::AUDIO::_GET_ENTITY_RADIO_IS_ON, g_custom_veh);
          const uint32_t st = exists ? inv.call<uint32_t>(N::AUDIO::_GET_ENTITY_RADIO_STATION, g_custom_veh) : 0;
-@@ -2841,12 +2985,16 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2841,12 +2999,16 @@ void VISE_CALL on_tick(void*, double dt)
          // GET_IS_VEHICLE_ENGINE_RUNNING reads 0 for a parked car with the engine left on.
          (void)engine;
          const bool radio = on && (st == fm::kCustomHash || tuned == fm::kCustomHash);
@@ -1924,7 +2044,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
                  exitY = {};
                  g_custom_veh = {};
                  outside = false;
-@@ -2858,11 +3006,24 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2858,11 +3020,24 @@ void VISE_CALL on_tick(void*, double dt)
      } else if (!in_vehicle) {
          g_custom_veh = {};
      }
@@ -1950,7 +2070,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
          g_radio_scan -= dt;
          if (g_radio_scan <= 0.0) {
              g_radio_scan = 0.25;
-@@ -2872,6 +3033,8 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2872,6 +3047,8 @@ void VISE_CALL on_tick(void*, double dt)
              static std::vector<std::pair<fm::RadioObject, long long>> s_seen;   // last state per object, for the log
              for (const fm::RadioObject& o : fm::radio_objects_list()) {
                  const vise::NativeHandle h{o.lo, o.hi};
@@ -1959,7 +2079,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
                  long long key = 0;
                  uint32_t st = 0;
                  vise::Vec3 p{};
-@@ -2925,11 +3088,17 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2925,11 +3102,17 @@ void VISE_CALL on_tick(void*, double dt)
          const bool car = src_kind == 1;
          const float range = std::max(5.0f, car ? g_cfg.outside_range : g_cfg.radio_range);
          const float d = dist(me, src_pos);
@@ -1982,7 +2102,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
          if (g_cfg.spatial_sound) {
              // Which way you face: from the camera to your character (third person); in first person
              // (camera on the character) from the camera's rotation, z = heading in radians.
-@@ -2976,6 +3145,25 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -2976,6 +3159,25 @@ void VISE_CALL on_tick(void*, double dt)
      }
      g_outside_last = outside;
      g_engine.set_gain(gain);
@@ -2008,7 +2128,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
  
      // Wheel source feedback belongs to this menu, not the following drive.
      // Separate player notifications (e.g. added links) retain their own timer.
-@@ -3017,7 +3205,7 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -3017,7 +3219,7 @@ void VISE_CALL on_tick(void*, double dt)
          if (step_now) {
              const int d = dir * std::clamp(g_cfg.volume_step,1,fm::menu::max_wheel_volume_step);
              g_vol_ms = GetTickCount64();
@@ -2017,7 +2137,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
          }
      }
      // Volume keys work with the wheel open or closed. They changed the volume without showing
-@@ -3025,7 +3213,7 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -3025,7 +3227,7 @@ void VISE_CALL on_tick(void*, double dt)
      // is open, or a short note otherwise.
      if (k_up != k_down) {
          g_vol_ms = GetTickCount64();
@@ -2026,7 +2146,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
          if (!session.visible) note("Custom Radio volume " + std::to_string(g_vol_shown) + "%");
      }
      if (g_song_state == 0 && g_cfg.wheel_mode &&
-@@ -3196,7 +3384,7 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -3196,7 +3398,7 @@ void VISE_CALL on_tick(void*, double dt)
          fm::game_audio_set_lengths(inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_DURATION, fm::kCustomHash), lens, n);
          fm::game_audio_set_custom_left(inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_TIME_REMAINING, fm::kCustomHash));
          g_engine.set_game_feed(true);
@@ -2035,7 +2155,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
          // Custom: songs only, no DJ or ads (the copied station has its own). Repeated in case the game resets it.
          if ((g_music_only_timer -= dt) <= 0.0) {
              g_music_only_timer = 5.0;
-@@ -3211,7 +3399,10 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -3211,7 +3413,10 @@ void VISE_CALL on_tick(void*, double dt)
      if (g_game_sound && g_cfg.wheel_mode) {
          static vise::NativeHandle s_left{};
          static double s_grace = 0.0;
@@ -2047,7 +2167,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
              // The radio's on-flag can go off while you are still climbing out: only another station / car forgets it.
              if (g_custom_live) { s_left = veh; s_grace = 1.0; }
              else if (!same(s_left, veh) || (g_last_station_hash != 0 && g_last_station_hash != fm::kCustomHash)) s_left = {};
-@@ -3230,19 +3421,102 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -3230,19 +3435,102 @@ void VISE_CALL on_tick(void*, double dt)
      const bool world_mix_on = g_cfg.world_genre != "none" && (g_cfg.world_genre != "any" ||
          g_cfg.world_share > 0 || g_cfg.car_share > 0 || g_cfg.place_share > 0);
      const bool heard = g_game_sound && !in_vehicle &&
@@ -2163,7 +2283,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      // Custom tuned near you (your car, or a speaker), whether playing or paused.
      // (A speaker or car radio on Custom within 40 m counts too, before its song is recognized.)
      g_custom_here = (selected && in_vehicle) || outside || left_car || heard || (g_game_sound && g_custom_speaker_near);
-@@ -3260,7 +3534,7 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -3260,7 +3548,7 @@ void VISE_CALL on_tick(void*, double dt)
      // Latch it so a tick where the request cannot be made yet does not lose the edge.
      static bool s_tuned_request = false;
      if (!g_custom_live) s_tuned_request = false;
@@ -2172,7 +2292,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      if (s_tuned_request && !g_user_paused && request_selected_player(true)) s_tuned_request = false;
      // Custom tuned here and not paused means the player is wanted, however it got
      // tuned. State, not an edge: a dropped key press or a late station change cannot lose it.
-@@ -3268,27 +3542,79 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -3268,27 +3556,79 @@ void VISE_CALL on_tick(void*, double dt)
                          !g_engine.media_requested(g_engine.station_index());
      request_selected_player(wanted || (input && ((k_toggle && g_custom_on) ||
          (k_pause && custom_selected_prev && !g_user_paused))));
@@ -2263,7 +2383,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      {
          int sl[6];
          static int last[6] = {-1, -1, -1, -1, -1, -1};
-@@ -3299,7 +3625,8 @@ void VISE_CALL on_tick(void*, double dt)
+@@ -3299,7 +3639,8 @@ void VISE_CALL on_tick(void*, double dt)
      }
      if (want_mute) {
          g_mute_timer -= dt;
@@ -2273,7 +2393,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
              set_vehicle_radio_volume(inv, muteCar, 0.0f);
              g_muted_veh = muteCar;
              g_mute_timer = 1.0;   // re-apply every second in case the game resets it
-@@ -3465,12 +3792,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+@@ -3465,12 +3806,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
          data_root == mdir && !_wcsicmp(executable.c_str(),(bin+L"\\vodka.exe").c_str()) &&
          !_wcsicmp(mdir.c_str(),(bin+L"\\plugins").c_str()))
          start_soloist_worker(dir,mdir);
@@ -2291,7 +2411,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      g_game_sound_tries = (g_cfg.wheel_mode && g_cfg.game_sound && !g_game_sound) ? 30 : 0;   // retried once a second
      fm::wheel_set_silence(g_cfg.silence_clone && !g_game_sound);
      fm::wheel_set_carrier(g_game_sound && g_cfg.long_show ? kLongShowStation : 0);
-@@ -3487,7 +3819,12 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+@@ -3487,7 +3833,12 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
      g_has_local = !files.empty();
      // hide_uninstalled: a streaming source only appears when its app is installed (Spotify and
      // TIDAL register a URL protocol on install; the known install folders are the fallback).
@@ -2305,7 +2425,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      const bool tidal_on = g_cfg.tidal && (!g_cfg.hide_uninstalled || fm::streaming_app_installed(3));
      if (g_cfg.spotify && !spotify_on) logf("custom-radio: Spotify is not installed; its source stays hidden");
      if (g_cfg.tidal && !tidal_on) logf("custom-radio: TIDAL is not installed; its source stays hidden");
-@@ -3495,7 +3832,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+@@ -3495,7 +3846,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
      if (spotify_on) {
          g_spotify_station = (int)stations.size();
          fm::Station sp;
@@ -2314,7 +2434,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
          sp.media = 1;
          stations.push_back(std::move(sp));
      }
-@@ -3684,6 +4021,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+@@ -3684,6 +4035,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
          fm::radio_volume_hook_install(&logf, fm::kSliderVars[g_cfg.media_slider]);
      if (g_cfg.wheel_mode && (g_cfg.play_from_radios || g_game_sound)) fm::radio_objects_install(&logf);
      logf("custom-radio: remembered: last choice %s", g_last_custom ? "Custom" : "another station");
@@ -2322,7 +2442,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      g_engine_started = true;
  
      // Custom's own logo: drawn into the hidden Thrillbilly station's logo slot (station_icon -1).
-@@ -3728,6 +4066,8 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
+@@ -3728,6 +4080,8 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
      { std::lock_guard<std::recursive_mutex> wait(g_pause_menu_mu); }   // a frame that was serving the page is done
      fm::overlay_unbind_vise_hud();
      if (g_tick_registered) g_host.unregister_tick(g_tick);
@@ -2331,7 +2451,7 @@ index a7a30d4e77aff1956abe3f126bd39b7c5fc0d35e..dbe1416fec828b273721fa0faf54ef7e
      g_tick_registered = false;
      native_panel.close();
      volume_saves.flush(GetTickCount64(),true);
-@@ -3758,6 +4098,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
+@@ -3758,6 +4112,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
      fm::level_stop();
      if (g_engine_started) g_engine.stop();
      fm::spotify_stop(); // also releases capture before returning
@@ -4963,7 +5083,7 @@ index 0000000000000000000000000000000000000000..62bd6789612535cdf5c685c52282ef85
 +    std::puts("PASS time, weather, pursuit, cooldown, lost contact and conditional lines");
 +}
 diff --git a/tests/menu_integration_test.cpp b/tests/menu_integration_test.cpp
-index a032846b6a37821c2c7b87c1fb32f8d34dd303d9..65eee9427f985fc20e2273bcdcf062724a06ab75 100644
+index a032846b6a37821c2c7b87c1fb32f8d34dd303d9..842f3effaf0edcd65873d4d9307b103cb376d369 100644
 --- a/tests/menu_integration_test.cpp
 +++ b/tests/menu_integration_test.cpp
 @@ -149,7 +149,31 @@ static int check_default_logo(const fs::path& png) {
@@ -5023,8 +5143,26 @@ index a032846b6a37821c2c7b87c1fb32f8d34dd303d9..65eee9427f985fc20e2273bcdcf06272
          fs::remove(ini);
      }
      {
+@@ -285,7 +323,7 @@ int wmain(int argc, wchar_t **argv) {
+                 !xbox.pad_wheel_source && xbox.pad_wheel_pause==XINPUT_GAMEPAD_RIGHT_THUMB &&
+                 xbox.pad_wheel_hold_next_source==XINPUT_GAMEPAD_START &&
+                 xbox.pad_wheel_hold_prev_source==XINPUT_GAMEPAD_BACK &&
+-                xbox.pad_wheel_hold_repeat==XINPUT_GAMEPAD_X && !xbox.key_repeat);
++                !xbox.pad_wheel_hold_repeat && !xbox.key_repeat);
+         REQUIRE(xbox.pause_hold_seconds==2.0f && xbox.repeat_hold_seconds==2.0f && xbox.source_hold_seconds==4.0f);
+         const auto timed=parse_config("controls_preset=dualsense\npause_hold_seconds=1.5\nsource_hold_seconds=60\n"
+                                       "repeat_hold_seconds=0.5\npad_repeat=SQUARE\nkey_repeat=R\n");
+@@ -294,7 +332,7 @@ int wmain(int argc, wchar_t **argv) {
+         REQUIRE(parse_config("pad_repeat=SQUARE\nkey_repeat=R\n").pad_repeat==XINPUT_GAMEPAD_X &&
+                 parse_config("controls_preset=custom\nkey_repeat=R\n").key_repeat=='R');
+         REQUIRE(timed.pause_hold_seconds==1.5f && timed.source_hold_seconds==10.0f &&
+-                timed.pad_wheel_pause==XINPUT_GAMEPAD_RIGHT_THUMB && timed.pad_wheel_hold_repeat==XINPUT_GAMEPAD_X);
++                timed.pad_wheel_pause==XINPUT_GAMEPAD_RIGHT_THUMB && !timed.pad_wheel_hold_repeat);
+         REQUIRE(!Config{}.pad_wheel_pause && !Config{}.pad_wheel_hold_next_source && !Config{}.pad_wheel_hold_prev_source);
+         REQUIRE(!xbox.key_pause && !xbox.pad_pause && !xbox.key_vol_up && !xbox.key_next && !xbox.key_scrub_fwd);
+         // The preset wins wherever its line is, and the last controls_preset line wins.
 diff --git a/tests/menu_native_checks.inc b/tests/menu_native_checks.inc
-index 20271196c034373a415d45de8c068ca18e34289f..91790360e9e7f0616076019e2e1611ebfb1e3d45 100644
+index 20271196c034373a415d45de8c068ca18e34289f..33d1930bd8117e9faeee48237b7600095ac1ca22 100644
 --- a/tests/menu_native_checks.inc
 +++ b/tests/menu_native_checks.inc
 @@ -10,6 +10,8 @@ static int check_native_radio(){
@@ -5036,7 +5174,7 @@ index 20271196c034373a415d45de8c068ca18e34289f..91790360e9e7f0616076019e2e1611eb
      a.load=[&](auto& out){out=data;return true;};
      a.save=[&](const Field& f,const std::string& old,const std::string& v)->std::string{
          if(!valid(f,v) || f.tier==Tier::ini)return "Invalid";
-@@ -114,7 +116,70 @@ static int check_native_radio(){
+@@ -114,7 +116,74 @@ static int check_native_radio(){
          REQUIRE(help.find("Saves automatically.")==std::string::npos);
      }
      REQUIRE(!field("pad_scrub_hold") && ix("pad_scrub_hold")==n.items().size());
@@ -5064,7 +5202,9 @@ index 20271196c034373a415d45de8c068ca18e34289f..91790360e9e7f0616076019e2e1611eb
 +        REQUIRE(change(id));
 +    }
 +    REQUIRE(row("player.next").help.find("Controller:")!=std::string::npos);
-+    REQUIRE(transport==(MenuPlayPause|MenuNextTrack|MenuPrevTrack|MenuNextSource|MenuPrevSource) && !saves);
++    REQUIRE(row("player.repeat").enabled && row("player.repeat").section=="PLAYER CONTROLS");
++    REQUIRE(change("player.repeat"));
++    REQUIRE(transport==(MenuPlayPause|MenuNextTrack|MenuPrevTrack|MenuNextSource|MenuPrevSource|MenuRepeat) && !saves);
 +    // Check the active preset, including the shared tap/hold buttons, instead of old custom keys.
 +    for(bool xbox:{true,false}){
 +        auto preset=a;
@@ -5082,6 +5222,8 @@ index 20271196c034373a415d45de8c068ca18e34289f..91790360e9e7f0616076019e2e1611eb
 +        };
 +        REQUIRE(hint("player.next",xbox?"tap Menu":"tap Options") && hint("player.next","Keyboard: ="));
 +        REQUIRE(hint("player.prev",xbox?"tap View":"tap Create") && hint("player.prev","Keyboard: -"));
++        REQUIRE(hint("player.next",xbox?"tap X or":"tap Square or"));
++        REQUIRE(hint("player.prev",xbox?"hold X for 0.8 s or":"hold Square for 0.8 s or"));
 +        REQUIRE(hint("player.pause",xbox?"hold RS for 2 s":"hold R3 for 2 s") && hint("player.pause","Keyboard: P"));
 +        REQUIRE(hint("player.next_source",xbox?"hold Menu for 4 s":"hold Options for 4 s"));
 +        REQUIRE(hint("player.prev_source",xbox?"hold View for 4 s":"hold Create for 4 s"));
@@ -5108,7 +5250,7 @@ index 20271196c034373a415d45de8c068ca18e34289f..91790360e9e7f0616076019e2e1611eb
      REQUIRE(row("volume").label=="Custom Radio (%)" && row("game_radio_volume").label=="Built-in stations (%)");
      REQUIRE(row("volume").help.find("100%")!=std::string::npos);
      REQUIRE(row("key_pause").label=="Play / pause: Pause");
-@@ -123,7 +188,7 @@ static int check_native_radio(){
+@@ -123,7 +192,7 @@ static int check_native_radio(){
      REQUIRE(row("now_playing").help.find("\nEvery song:")!=std::string::npos);
      REQUIRE(row("spotify_player").help.find("\nWeb player:")!=std::string::npos);
      REQUIRE(row("world_genre").help.find("\nOff:")!=std::string::npos);
@@ -5117,7 +5259,7 @@ index 20271196c034373a415d45de8c068ca18e34289f..91790360e9e7f0616076019e2e1611eb
      REQUIRE(row("volume").current==78 && row("volume").help.find("90%")!=std::string::npos);
      REQUIRE(change("volume",62) && change("volume",63) && !saves);
      REQUIRE(n.update(UINT64_MAX) && saves==1 && data["volume"]=="63");
-@@ -246,12 +311,20 @@ static int check_native_radio(){
+@@ -246,12 +315,20 @@ static int check_native_radio(){
          if(spec->kind=="pad" && !item.id.starts_with("pad_wheel_"))
              REQUIRE(item.tab=="ADVANCED" && item.section=="CONTROLLER - ANYTIME");
          if(spec->kind=="int" || spec->kind=="float")
@@ -5136,12 +5278,12 @@ index 20271196c034373a415d45de8c068ca18e34289f..91790360e9e7f0616076019e2e1611eb
      REQUIRE(advanced==std::vector<std::string>({"AUDIO","PLAYBACK","YOUTUBE","SPOTIFY","SPOTIFAST / SOLOIST","APPLE MUSIC","TIDAL","CONTROLLER - ANYTIME"}));
 -    if(n.items().size()!=84)std::fprintf(stderr,"native rows: %zu\n",n.items().size());
 -    REQUIRE(n.items().size()==84);
-+    if(n.items().size()!=size_t(expected+7))std::fprintf(stderr,"native rows: %zu\n",n.items().size());
-+    REQUIRE(n.items().size()==size_t(expected+7));
++    if(n.items().size()!=size_t(expected+8))std::fprintf(stderr,"native rows: %zu\n",n.items().size());
++    REQUIRE(n.items().size()==size_t(expected+8));
      REQUIRE(change("key_vol_down") && change("record") && n.input("[",false,true) && change("save"));
      REQUIRE(change("key_vol_up") && change("record") && n.input("]",false,true) && change("save"));
      REQUIRE(command(8,"key_vol_up") && data["key_vol_up"]=="=" && data["key_vol_down"]=="[");
-@@ -432,8 +505,10 @@ static int check_native_radio(){
+@@ -432,8 +509,10 @@ static int check_native_radio(){
          REQUIRE(command(8,id) && data[id]==spec->def);
      }
      REQUIRE(change("spotify_player",2) && !row("spotify_boost").enabled && !row("spotify_launch").enabled);
@@ -5152,7 +5294,7 @@ index 20271196c034373a415d45de8c068ca18e34289f..91790360e9e7f0616076019e2e1611eb
      REQUIRE(row("apple_music_player").enabled && row("apple_music_boost").enabled);
      REQUIRE(change("apple_music_player",2) && !row("apple_music_boost").enabled && !row("apple_music_launch").enabled);
      REQUIRE(row("apple_music_boost").help.find("Automatic, Desktop app or App window")!=std::string::npos);
-@@ -450,6 +525,7 @@ static int check_native_radio(){
+@@ -450,6 +529,7 @@ static int check_native_radio(){
      a.audio=[](){return AudioPath::fallback;};
      n.open(a);
      REQUIRE(!row("music_boost").enabled && !row("world_genre").enabled);
@@ -5160,11 +5302,60 @@ index 20271196c034373a415d45de8c068ca18e34289f..91790360e9e7f0616076019e2e1611eb
      REQUIRE(row("music_boost").help.find("through the game")!=std::string::npos);
      REQUIRE(row("music_boost").help.find("Select to")==std::string::npos);
      for(unsigned i=0;i<6;++i){n.tab(i);REQUIRE(fm::pause_row::publish(n));}
+@@ -722,6 +802,48 @@ static int check_native_radio(){
+         REQUIRE(hint(false,"Next song")==pad_name(up) && hint(false,"Previous song")==pad_name(down));
+         REQUIRE(hint(true,"Next song")==pad_name(up) && hint(true,"Previous song")==pad_name(down));
+         REQUIRE(hint(true,"Volume up").empty());
++        {
++            const auto old=g_cfg;
++            g_cfg.controls_device=2;
++            g_cfg.pad_wheel_hold_repeat=0;
++            g_cfg.pad_wheel_pause=parse_pad("RS");
++            g_cfg.pad_wheel_hold_next_source=g_cfg.pad_wheel_next_track=parse_pad("START");
++            g_cfg.pad_wheel_prev_track=parse_pad("BACK");
++            const auto x=parse_pad("X"),rs=parse_pad("RS");
++            REQUIRE(hint(false,"Next song (tap)")==pad_name(x));
++            REQUIRE(hint(true,"Previous song (hold 0.8s)")==pad_name(x));
++            for(int mode:{2,3}){
++                g_cfg.controls_device=mode;
++                WheelHolds taps;
++                taps.poll(true,left|x,100);
++                auto tap=taps.poll(true,left,190);
++                REQUIRE(tap.next_song && !tap.prev_song && !tap.pause && !tap.repeat);
++                taps.poll(true,left|x,300);
++                REQUIRE(!taps.poll(true,left|x,1099).prev_song);
++                auto held=taps.poll(true,left|x,1100);
++                REQUIRE(held.prev_song && !held.next_song && !held.pause && !held.repeat);
++                REQUIRE(!taps.poll(true,left|x,2300).prev_song);
++                auto released=taps.poll(true,left,2400);
++                REQUIRE(!released.next_song && !released.prev_song && !released.pause && !released.repeat);
++                taps.poll(false,x,2500);
++                taps.poll(true,left|x,2600);
++                auto early=taps.poll(true,left,2670);
++                REQUIRE(!early.next_song && !early.prev_song);
++                taps.poll(true,left|x,2700);
++                auto lost=taps.poll(false,left,2750);
++                REQUIRE(!lost.next_song && !lost.prev_song);
++                taps.poll(true,left|rs,2800);
++                auto stick=taps.poll(true,left,2880);
++                REQUIRE(!stick.next_song && !stick.prev_song);
++                taps.poll(true,left|x,3000);
++                REQUIRE(!taps.poll(true,left|x|XINPUT_GAMEPAD_LEFT_SHOULDER,3100).next_song);
++                taps.poll(true,left,3200);
++                taps.poll(true,left|g_cfg.pad_wheel_next_track,3400);
++                REQUIRE(taps.poll(true,left,3510).next_song);
++            }
++            g_cfg=old;
++            REQUIRE(!wheel_song_shortcuts());
++        }
+         g_cfg.wheel_volume=true;
+         for(bool speaker:{false,true}){
+             REQUIRE(hint(speaker,"Volume up")==pad_name(g_cfg.pad_wheel_vol_up));
 diff --git a/tests/menu_spotify_live_checks.inc b/tests/menu_spotify_live_checks.inc
-index 555d971320627c318c1ac930af205ee1c227023d..17d9afa46a2204af8c724815ea44caf803c771af 100644
+index 555d971320627c318c1ac930af205ee1c227023d..1618957c7eec1ba023cce4d2af187666b45b137b 100644
 --- a/tests/menu_spotify_live_checks.inc
 +++ b/tests/menu_spotify_live_checks.inc
-@@ -15,6 +15,93 @@ static int check_spotify_live(const fs::path &root) {
+@@ -15,6 +15,97 @@ static int check_spotify_live(const fs::path &root) {
      auto save = [](const char *key, const char *old, const char *next) {
          return save_option(*fm::menu::field(key), old, next);
      };
@@ -5214,6 +5405,10 @@ index 555d971320627c318c1ac930af205ee1c227023d..17d9afa46a2204af8c724815ea44caf8
 +        for(const auto& e:edits) REQUIRE(save(e.key,e.value,fm::menu::field(e.key)->def.c_str()).empty());
 +        REQUIRE(save("dj_youtube_web","0","1").empty() && load_config(path).dj_youtube_web && g_cfg.dj_youtube_web);
 +        REQUIRE(g_menu.act.transport && g_menu_transport.exchange(0u)==0u);
++        g_menu.act.transport(MenuRepeat);
++        REQUIRE(g_menu_transport.load()==MenuRepeat);
++        g_menu.act.transport(MenuRepeat);
++        REQUIRE(!g_menu_transport.load());
 +        g_menu.act.transport(MenuNextTrack);
 +        g_menu.act.transport(MenuPrevTrack);
 +        g_menu.act.transport(MenuPlayPause);
@@ -5259,7 +5454,7 @@ index 555d971320627c318c1ac930af205ee1c227023d..17d9afa46a2204af8c724815ea44caf8
      REQUIRE(!g_cfg.spotify && g_engine.visible_count()==1 && g_engine.station_off(0));
      REQUIRE(g_has_local && g_engine.station_count()==2 && g_engine.station_index()==1);
 diff --git a/tests/menu_test.cpp b/tests/menu_test.cpp
-index 3b0e13cd0156ec28affae0ab341b762e386eb457..9a6154df790f3efd84f12ea3bb6a2c6031b27d3b 100644
+index 3b0e13cd0156ec28affae0ab341b762e386eb457..f6b9da3b1cfe99796e75914482ddca2d7b92a2ef 100644
 --- a/tests/menu_test.cpp
 +++ b/tests/menu_test.cpp
 @@ -1,4 +1,5 @@
@@ -5643,6 +5838,17 @@ index 3b0e13cd0156ec28affae0ab341b762e386eb457..9a6154df790f3efd84f12ea3bb6a2c60
      for (auto &kv : packaged)
          T(keys.count(kv.first));
      // The remaining catalog keys are unshipped compatibility settings.
+@@ -293,8 +623,8 @@ int main(int argc, char **argv) {
+             T(b.at("pad_wheel_hold_prev_source") == b.at("pad_wheel_prev_track"));
+             T(b.at("pad_wheel_pause") == (p.name == "dualsense" ? "R3" : "RS"));
+             T(b.at("pad_wheel_source").empty());   // sources are on the held song buttons
+-            // Repeat on its own face button, never sharing R3 with play / pause.
+-            T(b.at("pad_wheel_hold_repeat") == (p.name == "dualsense" ? "SQUARE" : "X"));
++            // The X/Square tap and hold both control songs. Repeat is in Player controls.
++            T(b.at("pad_wheel_hold_repeat").empty());
+         }
+         // No two actions of a preset on the same key or button, except a song tap and its source hold.
+         for (auto &p : controls_presets()) {
 diff --git a/tests/menu_ux_checks.inc b/tests/menu_ux_checks.inc
 index dad5529a840e38106157b1bc29cecba8b76dcffd..bf0873616e3f8b9d4478eda22f84e9dfe24a873c 100644
 --- a/tests/menu_ux_checks.inc
