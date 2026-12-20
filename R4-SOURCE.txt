@@ -1,0 +1,59 @@
+Custom Radio R4 Preview for Windows x64
+=======================================
+
+Community add-on for kunaiss's GTA6 Custom Radio 1.9.2. The plugin patch
+contains the changes and tests relative to the upstream commit below.
+This preview was developed with assistance from OpenAI Codex.
+
+Credits
+-------
+Custom Radio by kunaiss and contributors
+https://github.com/kunaiss/GTA-6-Custom-Radio-Station/tree/1611dcc19b1865d064e83963eb59d6f5effb78c9
+
+Original GTA6-FM by mastersword64 and VISE by letilav0
+https://github.com/mastersword64/GTA6-FM
+https://github.com/letilav0/VISE/releases/tag/v0.8.0
+
+Thanks to the contributors to vehicle entry in #89, Switchbladd and the
+other contributors to the upstream project. See the included notices
+for radio-native (GPL-3.0-or-later), MinHook and VISE. The authors retain
+their respective rights. The public voice pack uses synthesized speech,
+with no runtime model dependency. It includes no PR #80 recordings.
+
+Build
+-----
+Use a clean checkout of the upstream commit above with Visual Studio 2022,
+the C++ workload, Windows SDK, CMake 3.24+, Git, stable Rust with the
+x86_64-pc-windows-msvc target and the VISE 0.8.0 SDK. Put the source patch
+in the checkout root. Supply the SDK directory containing lib\cmake\VISE.
+
+git apply --check Custom-Radio-R4-v1.9.2.patch.txt
+git apply Custom-Radio-R4-v1.9.2.patch.txt
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="<sdk-folder>"
+cmake --build build --config Release --target gta6-custom-radio gta6cr_vise_abi
+build\Release\gta6cr_vise_abi.exe build\modules\Release\gta6-custom-radio.asi
+
+From the extracted Source directory in a Command Prompt, compile the
+installer and optional launcher with the .NET Framework x64 compiler.
+
+"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /debug- /platform:x64 /target:winexe /r:Microsoft.CSharp.dll /r:System.Windows.Forms.dll /out:"..\Custom Radio R4 Setup.exe" Setup.cs
+"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /debug- /platform:x64 /target:winexe /r:System.Windows.Forms.dll /out:"RadioWeb-test.exe" RadioWeb.cs
+
+The original package's MSDelta data uses Windows CreateDeltaW with
+DELTA_FILE_TYPE_RAW, default flags, the official Windows ASI as input
+and the Release ASI as target. Setup checks the hashes of the plugin,
+delta, output and assets. A fresh build can produce different hashes.
+Do not replace any of the published payload files in place.
+
+SHA-256
+-------
+Official Windows v1.9.2 ASI
+A41FD4230E2A7CC6B7F991A5DDD384E97918FFE9A6D2613EA7121945C79B12E0
+Radio-R4.delta
+4DCC5E900AE9E6EB40ABAEA669CEAE77E61B83FDA5386745EFD5E31E19EEB125
+R4 preview ASI
+38307998F60214F9BB62C23B6AFC9B9BA1E3A6703B76D3FB8671B2D8992BFA47
+Source patch
+029C8DB9E15F8F10E65FDD9FB860B320AEFFB260E3ABD21926A9E2931ACE3297
+Assets.sha256
+107092B32455244F26841FA7110BC3A57870CFE57974F88CA8F303226C88A570

@@ -1,82 +1,54 @@
-# Spotify for GTA6 Custom Radio
+# Vice Air Radio · R4 preview
 
-[![r3e ZIP downloads](https://img.shields.io/github/downloads/jon2281/GTA6-Custom-Radio-Spotify/r3e/Spotify-Preview3-r3e-1.9.2-Windows-x64.zip?label=r3e%20ZIP%20downloads&displayAssetName=false&color=16835b&logo=github)](https://api.github.com/repos/jon2281/GTA6-Custom-Radio-Spotify/releases/tags/r3e)
+An unofficial Windows x64 add-on for [Custom Radio 1.9.2](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/releases/tag/v1.9.2). Listen through a car’s speakers, switch between Spotify desktop and YouTube Music, and choose how much of the show you want to hear.
 
-**[Download the Windows x64 installer ZIP](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/download/r3e/Spotify-Preview3-r3e-1.9.2-Windows-x64.zip)** · [Release notes](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/tag/r3e) · [Source patch](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/download/r3e/Spotify-Preview3-r3e-v1.9.2.patch.txt)
+[**Download the R4 installer ZIP**](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/download/r4/Custom-Radio-R4-Preview-1.9.2-Windows-x64.zip) · [Release notes](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/tag/r4) · [R4 source patch](Custom-Radio-R4-v1.9.2.patch.txt) · [Older r3e release](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/tag/r3e)
 
-Preview 3 r3e is an unofficial add-on for [kunaiss’s Custom Radio v1.9.2](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/releases/tag/v1.9.2) on standalone VISE. It lets Spotify desktop play through the game’s car speakers. Choose when the music stops, set how quickly it fades with distance and lower it during dialogue, calls or cutscenes.
+![R4 ZIP downloads](https://img.shields.io/github/downloads/jon2281/GTA6-Custom-Radio-Spotify/r4/Custom-Radio-R4-Preview-1.9.2-Windows-x64.zip?label=R4%20ZIP%20downloads)
 
-## Install or upgrade
+## Getting started
 
-1. Close the game and runner. Back up `radio.ini`. **Upgrading from r2 or another preview?** Use that version’s Setup to restore the official v1.9.2 plugin first. Older downloads are in [the original discussion](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues/105).
-2. Keep the official data folder and both station indexes. Extract the entire **installer ZIP** above and read `START HERE.txt`. GitHub’s automatic source archives do not contain the installer.
-3. Open `Spotify Preview 3 Setup.exe`, select the installed `plugins\gta6-custom-radio.asi` and choose **Install**. The checked preset turns on game audio and **Follow car radio power**. Uncheck it to preserve existing settings.
-4. Start a song in Spotify desktop, launch the game, tune a powered vehicle radio to **Custom** and select **Spotify**.
+1. Close the game and runner. Back up your settings. Start with official Custom Radio **1.9.2** on standalone VISE. If you use an earlier preview, use its own installer to restore the official plugin first.
+2. Extract the full R4 installer ZIP. Read **START HERE.txt**, run **Custom Radio R4 Setup.exe**, and choose the installed `plugins\gta6-custom-radio.asi`. The unsigned installer verifies the base file, backs up the plugin and settings, and keeps your existing radio.ini. Keep the entire extracted folder for Restore.
+3. For **YouTube Music**, use the optional **YouTube Music - Radio R4** shortcut or open `plugins\gta6-custom-radio\dj-r4\RadioWeb.exe`. It opens [Google’s music site](https://music.youtube.com/) in a dedicated Chrome profile. Play a song, then pause it to establish the media session. Reserve that profile for music. Keep other browsers open if you like. Ordinary tabs in Chrome, Edge or Firefox won’t connect to this player. YouTube playlist links are a separate source.
+4. For **Spotify**, open the Windows desktop app. Start a song and pause it. You can keep both players open. Pause the unused player to avoid hearing it separately.
+5. Open **Pause → Custom Radio → Playback → Player controls → Music player** and select your player. The initial R4 choice is YouTube Music. Tune a powered car radio to **Custom**, enable **Use game audio**, and restart if the game requests it. The choice is saved. Try switching players while parked.
 
-The unsigned installer works offline, checks the original plugin and backs up both files. To undo the update, close the game and runner and use **Restore** in r3e Setup. Restoring your old settings is optional.
+## Controls
 
-## Choose how music behaves
+Under **Playback → Player controls**, queue play/pause, previous or next track, or previous or next source. Actions take effect after you leave the pause menu. The hints follow your control preset. With **Auto**, hold **D-pad Left** for the wheel and use the following buttons.
 
-In **Custom Radio Settings → Playback → Spotify in cars**, change the switches and timer without restarting.
-
-| When the engine shuts off | Follow car radio power | Keep Spotify near parked car | Parked radio timer |
+| Action | Xbox | PlayStation | Keyboard |
 | --- | --- | --- | --- |
-| Follow the powered Custom station (preset default) | On | Ignored | Ignored |
-| Keep playing until you leave the seat | Off | Off | Ignored |
-| Fade as you walk away | Off | On | Off |
-| Fade with distance and stop after a minute | Off | On | 60 seconds |
+| Next song | Tap Menu | Tap Options | = |
+| Previous song | Tap View | Tap Create | - |
+| Play or pause | Hold RS for 2 s | Hold R3 for 2 s | P |
+| Next source | Hold Menu for 4 s | Hold Options for 4 s | . |
+| Previous source | Hold View for 4 s | Hold Create for 4 s | , |
 
-The timer starts when you exit and pauses with the game or radio. Select it to enter 1–3,600 seconds. Getting back in cancels it. Walking beyond the configured range stops playback sooner.
+The Custom preset uses your own bindings. Some media controls depend on what the selected app or song supports.
 
-For Direct playback through Windows, turn **Follow car radio power** off first. Then turn **Use game audio** off in Playback and restart. Turn game audio back on and restart before using Follow again.
+## DJ & news
 
-## Test results and next steps
+Open **Playback → DJ & news** to turn the host on or off, pick a studio voice, adjust voice volume and spacing, or switch local reports and spoken song IDs on or off.
 
-**December 19, 2026 · Preview 3 r3e**  
-The installer and plugin are unchanged. If you already have r3e, you can keep using it.
+- The two studio voices share 80 original lines, including listener dedications, station breaks, jokes and reactions. The host leaves gaps between appearances. A quiet track change can be intentional. New lines wait for a track change and avoid calls or dialogue when detected.
+- A separate local reporter has 30 short clips. Time, weather, coarse regions and changes in police attention help pick a suitable report. Reports are game-inspired commentary. They cannot identify a particular crime or replay your mission history. Local updates default to a minimum of three minutes apart.
+- Spoken song introductions use a locally installed Windows speech voice and short current-track metadata. Missing, long or unsuitable names can be skipped. The host announces the current song only.
+- Studio voices use prerecorded local synthesis. Free space is needed for 206 audio clips, including 16 reserved returns from the news. The experimental game bulletin search and the original Fennec recordings are excluded from the public preview. Selecting Fennec without an existing compatible pack falls back to Studio male.
 
-### In-game listening tests
+## Car audio
 
-We used Spotify desktop with game audio on Windows, Vodka 0.8.1 and VISE 0.7.1. The local test build uses the same radio code as public r3e and adds a private Discord integration. The release ZIP contains the radio preview only.
+**Car playback** controls the parked timer, outside range, door attenuation and following vehicle power. Turn Follow off to keep music near the parked car. Turn off Require two taps for single-tap exits. **Speech fades** controls how much music remains during conversations, calls and cutscenes. Dialogue detection can pick up nearby voices.
 
-| Test | What happened |
-| --- | --- |
-| Pause and resume | One song played. The return sounded smooth, and the game resumed reading 48 kHz stereo audio. |
-| Change stations with Follow on | Spotify stopped on a regular station and came back on Custom. We heard no overlap. |
-| Exit and get back in with Follow on | Spotify stopped when radio power went off and resumed when the car radio powered up again. |
-| Parked playback with Follow off | About 1.8 m from the car, playback stopped after 60 seconds and the buffer closed. A second session also logged a full 60-second countdown and stop. |
+## Checks and feedback
 
-These results cover the transitions above. A later unexpected game exit in the first session remains unexplained. The available logs do not establish a link to the radio. Long-session stability still needs testing.
+The public Windows build passed 11 CTest cases, eight isolated integration checks, catalog validation for 135 settings, and a VISE compatibility check. The installer reproduced the plugin and 206 clips in an isolated folder and restored twice. The local R4 build has fed YouTube Music into the game at 48 kHz stereo. Switching between two open players, controller behavior and commentary still need in-game feedback. An earlier private preview demonstrated 48 kHz stereo playback, parked fade, dialogue ducking and DJ clips in-game.
 
-### Public build verification
+Please [open an issue](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/issues) with your runner, VISE version, player, input preset, steps and what you heard. Remove personal paths and account information from excerpts. Never share browser profiles, passwords or session files.
 
-The published patch applied to a clean v1.9.2 checkout at `1611dcc`. All **12 unit checks, 8 integration checks and the VISE compatibility check** passed. On an isolated copy, both installer options produced the expected plugin. Restore returned the original plugin and settings byte for byte.
+## Source and credits
 
-The new [parking checks](parking_checks.cpp) passed with the timer off and with every duration from 1 to 3,600 seconds. They simulate a five-second pause during the final fade, expiry and re-entry. They also check native and Direct volume curves in 1 cm steps for every whole-meter range from 5 to 100 m. Listening tests are still needed to catch audible skips.
+Apply [the R4 patch](Custom-Radio-R4-v1.9.2.patch.txt) to the upstream v1.9.2 commit `1611dcc`. The ZIP includes [installer](R4-Setup.cs) and [launcher](RadioWeb.cs) source. [ZIP checksum](R4-SHA256SUMS.txt) · [Host scripts](R4-host-lines.json) · [Local reports](R4-local-lines.json) · [Source notes](R4-SOURCE.txt) · [Earlier preview documentation](README-r3e.md)
 
-To repeat those checks, [apply the r3e patch](SOURCE.txt), copy `parking_checks.cpp` to the root of that checkout and run these commands in a Visual Studio 2022 Developer Command Prompt.
-
-```bat
-cl /nologo /std:c++20 /EHsc /O2 /I.\src parking_checks.cpp /Fe:parking_checks.exe
-parking_checks.exe
-```
-
-### Next tests
-
-1. **Long drives.** Listen for skips or sudden volume changes when leaving the car and quickly getting back in. Compare Follow on and off. If the game exits, note the last action and exact time.
-2. **Direct playback.** Repeat pause, station and exit tests after restarting with Follow and game audio off. Compare the results with native audio.
-3. **Dialogue.** Check that calls and direct replies lower music while unrelated street conversations leave it alone.
-
-## Known limitations and feedback
-
-Parked playback is experimental. There can still be a brief skip or volume change on exit. Conversation detection can pick up nearby speech. Temporary station muting may affect other media. Connected call detection requires VISE 0.7 or newer.
-
-Please [report issues with this preview here](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/issues). Include your radio settings, what you expected to hear, and whether you were starting, entering or leaving a car. Omit account details and private paths. [Upstream discussion #105](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues/105) has the original proposal and earlier previews.
-
-## Source and verification
-
-The [patch](Spotify-Preview3-r3e-v1.9.2.patch.txt) contains the code changes and tests against [upstream commit 1611dcc](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/tree/1611dcc19b1865d064e83963eb59d6f5effb78c9). See [build instructions and credits](SOURCE.txt), [installer source](Setup.cs), [preset](Preset.txt) and [release checksums](SHA256SUMS.txt). The installer expects its binary delta from the release ZIP. This repository contains no game files or personal saves.
-
-Thanks to kunaiss and contributors, mastersword64, letilav0 and the radio-native contributors. This community preview was developed with help from Codex. See the [radio-native](LICENSE-NativeUI.txt), [MinHook](LICENSE-MinHook.txt) and [VISE](LICENSE-VISE.txt) notices.
-
-The badge counts downloads of the r3e installer ZIP from this repository. It can lag behind [GitHub’s release data](https://api.github.com/repos/jon2281/GTA6-Custom-Radio-Spotify/releases/tags/r3e). Repeat downloads count. Earlier issue attachments are outside this total.
+Thanks to kunaiss and the Custom Radio contributors, VISE, and MathGus for [the Linux host concept](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/pull/80). Studio clips use [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) and [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx). Developed with assistance from OpenAI Codex. The game, music, web profiles and private Discord integration are excluded.
