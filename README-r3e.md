@@ -1,8 +1,8 @@
 # Spotify for GTA6 Custom Radio
 
-[![r3e ZIP downloads](https://img.shields.io/github/downloads/jon2281/GTA6-Custom-Radio-Spotify/r3e/Spotify-Preview3-r3e-1.9.2-Windows-x64.zip?label=r3e%20ZIP%20downloads&displayAssetName=false&color=16835b&logo=github)](https://api.github.com/repos/jon2281/GTA6-Custom-Radio-Spotify/releases/tags/r3e)
+[![r3e ZIP downloads](https://img.shields.io/github/downloads/jon2281/Vice-Air-Radio/r3e/Spotify-Preview3-r3e-1.9.2-Windows-x64.zip?label=r3e%20ZIP%20downloads&displayAssetName=false&color=16835b&logo=github)](https://api.github.com/repos/jon2281/Vice-Air-Radio/releases/tags/r3e)
 
-**[Download the Windows x64 installer ZIP](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/download/r3e/Spotify-Preview3-r3e-1.9.2-Windows-x64.zip)** · [Release notes](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/tag/r3e) · [Source patch](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/download/r3e/Spotify-Preview3-r3e-v1.9.2.patch.txt)
+**[Download the Windows x64 installer ZIP](https://github.com/jon2281/Vice-Air-Radio/releases/download/r3e/Spotify-Preview3-r3e-1.9.2-Windows-x64.zip)** · [Release notes](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r3e) · [Source patch](https://github.com/jon2281/Vice-Air-Radio/releases/download/r3e/Spotify-Preview3-r3e-v1.9.2.patch.txt)
 
 Preview 3 r3e is an unofficial add-on for [kunaiss’s Custom Radio v1.9.2](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/releases/tag/v1.9.2) on standalone VISE. It lets Spotify desktop play through the game’s car speakers. Choose when the music stops, set how quickly it fades with distance and lower it during dialogue, calls or cutscenes.
 
@@ -71,7 +71,7 @@ parking_checks.exe
 
 Parked playback is experimental. There can still be a brief skip or volume change on exit. Conversation detection can pick up nearby speech. Temporary station muting may affect other media. Connected call detection requires VISE 0.7 or newer.
 
-Please [report issues with this preview here](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/issues). Include your radio settings, what you expected to hear, and whether you were starting, entering or leaving a car. Omit account details and private paths. [Upstream discussion #105](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues/105) has the original proposal and earlier previews.
+Please [report issues with this preview here](https://github.com/jon2281/Vice-Air-Radio/issues). Include your radio settings, what you expected to hear, and whether you were starting, entering or leaving a car. Omit account details and private paths. [Upstream discussion #105](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/issues/105) has the original proposal and earlier previews.
 
 ## Source and verification
 
@@ -79,4 +79,4 @@ The [patch](Spotify-Preview3-r3e-v1.9.2.patch.txt) contains the code changes and
 
 Thanks to kunaiss and contributors, mastersword64, letilav0 and the radio-native contributors. This community preview was developed with help from Codex. See the [radio-native](LICENSE-NativeUI.txt), [MinHook](LICENSE-MinHook.txt) and [VISE](LICENSE-VISE.txt) notices.
 
-The badge counts downloads of the r3e installer ZIP from this repository. It can lag behind [GitHub’s release data](https://api.github.com/repos/jon2281/GTA6-Custom-Radio-Spotify/releases/tags/r3e). Repeat downloads count. Earlier issue attachments are outside this total.
+The badge counts downloads of the r3e installer ZIP from this repository. It can lag behind [GitHub’s release data](https://api.github.com/repos/jon2281/Vice-Air-Radio/releases/tags/r3e). Repeat downloads count. Earlier issue attachments are outside this total.

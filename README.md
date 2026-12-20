@@ -1,10 +1,12 @@
+<img src="vice-air.png" width="88" height="88" alt="Vice Air Radio vinyl icon" align="right">
+
 # Vice Air Radio · R4 preview
 
 An unofficial Windows x64 add-on for [Custom Radio 1.9.2](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/releases/tag/v1.9.2). Listen through a car’s speakers, switch between Spotify desktop and YouTube Music, and choose how much of the show you want to hear.
 
-[**Download the R4 installer ZIP**](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/download/r4/Custom-Radio-R4-Preview-1.9.2-Windows-x64.zip) · [Release notes](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/tag/r4) · [R4 source patch](Custom-Radio-R4-v1.9.2.patch.txt) · [Older r3e release](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/releases/tag/r3e)
+[**Download the R4 installer ZIP**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r4/Custom-Radio-R4-Preview-1.9.2-Windows-x64.zip) · [Release notes](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r4) · [R4 source patch](Custom-Radio-R4-v1.9.2.patch.txt) · [Older r3e release](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r3e)
 
-![R4 ZIP downloads](https://img.shields.io/github/downloads/jon2281/GTA6-Custom-Radio-Spotify/r4/Custom-Radio-R4-Preview-1.9.2-Windows-x64.zip?label=R4%20ZIP%20downloads)
+![R4 ZIP downloads](https://img.shields.io/github/downloads/jon2281/Vice-Air-Radio/r4/Custom-Radio-R4-Preview-1.9.2-Windows-x64.zip?label=R4%20ZIP%20downloads)
 
 ## Getting started
 
@@ -45,7 +47,7 @@ Open **Playback → DJ & news** to turn the host on or off, pick a studio voice,
 
 The public Windows build passed 11 CTest cases, eight isolated integration checks, catalog validation for 135 settings, and a VISE compatibility check. The installer reproduced the plugin and 206 clips in an isolated folder and restored twice. An earlier local R4 build fed YouTube Music into the game at 48 kHz stereo and triggered a local report. Switching between two open players, the new X button timing and commentary still need in-game feedback. An earlier private preview demonstrated 48 kHz stereo playback, parked fade, dialogue ducking and DJ clips in-game.
 
-Please [open an issue](https://github.com/jon2281/GTA6-Custom-Radio-Spotify/issues) with your runner, VISE version, player, input preset, steps and what you heard. Remove personal paths and account information from excerpts. Never share browser profiles, passwords or session files.
+Please [open an issue](https://github.com/jon2281/Vice-Air-Radio/issues) with your runner, VISE version, player, input preset, steps and what you heard. Remove personal paths and account information from excerpts. Never share browser profiles, passwords or session files.
 
 ## Source and credits
 
