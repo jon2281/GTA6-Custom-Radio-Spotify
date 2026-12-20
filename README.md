@@ -16,7 +16,28 @@ An unofficial Windows x64 add-on for [Custom Radio 1.9.2](https://github.com/kun
 4. For **Spotify**, open the Windows desktop app. Start a song and pause it. You can keep both players open. Pause the unused player to avoid hearing it separately.
 5. Open **Pause → Custom Radio → Playback → Player controls → Music player** and select your player. The initial R4 choice is YouTube Music. Tune a powered car radio to **Custom**, enable **Use game audio**, and restart if the game requests it. The choice is saved. Try switching players while parked.
 
-## Controls
+## Optional Vice Air phone app · Preview 1
+
+[Download the phone add-on for Windows x64](https://github.com/jon2281/Vice-Air-Radio/releases/download/phone-p1/Vice-Air-Radio-Phone-P1-Windows-x64.zip) · [Test notes and checksum](https://github.com/jon2281/Vice-Air-Radio/releases/tag/phone-p1) · [Incremental source patch](R4-to-Phone-P1.patch.txt)
+
+This experimental add-on requires **the public R4 build above**. It targets Windows, standalone VISE 0.7.1 with the overlay enabled, and game build 1.0.2.1. Install R4 first, close the game and runner, extract the phone ZIP and open **Vice Air Phone Setup.exe**. Select the installed `plugins\gta6-custom-radio.asi`. Run the same unsigned installer again to restore R4. Keep your settings backed up.
+
+1. Play and pause a song in Spotify desktop and in **YouTube Music - Radio R4**. Sign in through the players themselves. The phone uses their Windows media sessions. Browse your library and playlists in the desktop apps.
+2. Open the in-game phone, choose the neon **Vice Air** tile and release the button. The screen shows the selected player, title, artist and progress when available. Phone controls apply only while the tile is open.
+3. On foot, press Play to try listening without the in-game headphones. Entering a vehicle ends portable playback. Tune a powered radio to **Custom** for car speakers. Switching players updates the same setting used in the pause menu.
+
+| Phone action | Xbox | PlayStation | Keyboard |
+| --- | --- | --- | --- |
+| Play or pause | A | Cross | K |
+| Previous / next | LB / RB | L1 / R1 | J / L |
+| Switch player | X | Square | I |
+| Back | B | Circle | Backspace |
+
+These controls are separate from the radio wheel below. **Previous** may restart the song, depending on the player. The phone includes an original Windows interface inspired by [FruityMusic](https://github.com/hadobedo/FruityMusic). It uses the existing radio audio engine.
+
+**Test status** · Both builds passed the eight radio integration checks and the VISE compatibility check. Simulated phone tests covered opening, held buttons, switching, calls, focus loss and three display sizes. The installer passed two install/restore cycles and rejected an altered patch. Live phone controls, player switching and the transition from walking to driving still need confirmation. Please [share feedback](https://github.com/jon2281/Vice-Air-Radio/issues) without private paths, account information or song history.
+
+## Radio wheel and pause menu
 
 Under **Playback → Player controls**, queue play/pause, previous or next track, or previous or next source. Actions take effect after you leave the pause menu. The hints follow your control preset. With **Auto**, **Xbox** or **DualSense**, hold **D-pad Left** to open the wheel on Custom. Release X or Square while the wheel is still open. The on-screen prompts show a tap for next and a hold for previous. Neither stick changes songs. Auto also supports the keyboard.
 

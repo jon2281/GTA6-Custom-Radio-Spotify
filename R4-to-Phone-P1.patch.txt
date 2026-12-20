@@ -1,0 +1,570 @@
+diff --git a/src/plugin.cpp b/src/plugin.cpp
+index 596c7942dd9b5a4a21a21e69f7bfd6a78c310bbf..8c08c0c0cd138f92c9b360bc8fbb295dbb4d9856 100644
+--- a/src/plugin.cpp
++++ b/src/plugin.cpp
+@@ -53,6 +53,7 @@
+ #include "spotify_game_signals.hpp"
+ #include "windows_dj.hpp"
+ #include "radio_web.hpp"
++#include "vice_phone.hpp"
+ #include "radio_region.hpp"
+ #include "spotify_route.hpp"
+ #include "parked_volume.hpp"
+@@ -2447,6 +2448,8 @@ void start_logo_hook()
+     fm::custom_logo_start(&logf, g_logo_file);
+ }
+ 
++#include "vice_phone.inc"
++
+ void VISE_CALL on_tick(void*, double dt)
+ {
+     flush_log_to_host();
+@@ -2543,9 +2546,11 @@ void VISE_CALL on_tick(void*, double dt)
+     const bool native = service_pause_menu(g_game_paused, focused);
+     // Still sample edges while paused so closing Settings cannot replay them.
+     static PlaybackGate playback_gate;
+-    const bool input=playback_gate.sample(playback_input_allowed(focused,g_game_paused,native),g_pad_now);
++    const bool phone_open=service_music_phone(focused && !g_game_paused && !native && !g_menu.visible() && ped.valid(),in_vehicle,GetTickCount64());
++    const bool input=playback_gate.sample(!phone_open && playback_input_allowed(focused,g_game_paused,native),g_pad_now);
+     const unsigned transport=(!g_game_paused && !g_menu.visible() && focused) ? g_menu_transport.exchange(0u) : 0;
+     if(fm::radio_web::prefer.exchange(g_cfg.dj_youtube_web)!=g_cfg.dj_youtube_web){
++        phone_changing_until=GetTickCount64()+1550;
+         if(g_spotify_station>=0 && g_cfg.spotify){
+             g_engine.select_station(g_spotify_station);
+             g_engine.request_media();
+@@ -2744,7 +2749,7 @@ void VISE_CALL on_tick(void*, double dt)
+         last_power_mode = int(g_cfg.spotify_follow_game_radio);
+         logf("custom-radio: follow car radio power %s", last_power_mode ? "ON" : "OFF (parked fade)");
+     }
+-    g_engine.set_spotify_follow_power(g_cfg.wheel_mode && g_cfg.spotify_follow_game_radio);
++    // Decide once the nearby speaker state is known.
+     previous_car = veh;
+     const auto prior_station = g_last_station_hash;
+     const bool radio_was_off = g_radio_on_last == 0;
+@@ -3397,7 +3402,7 @@ void VISE_CALL on_tick(void*, double dt)
+         for (size_t i = 0; i < n; ++i) lens[i] = inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_DURATION, fm::game_audio_station_hash(i));
+         fm::game_audio_set_lengths(inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_DURATION, fm::kCustomHash), lens, n);
+         fm::game_audio_set_custom_left(inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_TIME_REMAINING, fm::kCustomHash));
+-        g_engine.set_game_feed(true);
++        // The explicit portable player can bypass the Custom decoder below.
+         if (!g_cfg.long_show && !fm::dj::host.busy()) hold_hidden_song(inv, dt);   // the long show (PR #82) rarely ends: nothing to take back
+         // Custom: songs only, no DJ or ads (the copied station has its own). Repeated in case the game resets it.
+         if ((g_music_only_timer -= dt) <= 0.0) {
+@@ -3464,7 +3469,19 @@ void VISE_CALL on_tick(void*, double dt)
+         logf("custom-radio: phone call %s", calls.connected ?
+             (enhanced ? "connected (car level)" : "connected (Custom pause)") : "ended");
+     const bool running = calls.running(g_user_paused, g_game_paused, focused, g_cfg.pause_unfocused);
+-    const bool active = ((selected && in_vehicle) || outside || heard) && running;
++    // Explicit on-foot playback works without the game's headphone item. The
++    // physical radio and headphones take priority. Use just one output path.
++    if(in_vehicle || playing_station!=g_spotify_station || !ped.valid())phone_portable=false;
++    const bool portable=phone_portable && !in_vehicle && !outside && !heard && !left_car &&
++                        !g_custom_speaker_near && playing_station>=0 && playing_station==g_spotify_station;
++    static bool last_portable=false;
++    if(last_portable!=portable){
++        logf("vice-phone: portable audio %s",portable?"on":"off");last_portable=portable;
++    }
++    g_engine.set_spotify_follow_power(!portable && g_cfg.wheel_mode && g_cfg.spotify_follow_game_radio);
++    g_engine.set_game_feed(g_game_sound && !portable);
++    if(portable){g_engine.set_gain(1.f);g_engine.set_spatial({});}
++    const bool active = ((selected && in_vehicle) || outside || heard || portable) && running;
+     // The stock station can power on late. Preserve the slider for manual switches.
+     const bool block_stock = fm::RadioPriority::block_stock(
+         g_cfg.mute_game_radio && g_cfg.wheel_mode && direct_output,
+@@ -3529,7 +3546,7 @@ void VISE_CALL on_tick(void*, double dt)
+                           (!in_vehicle && finished_car.valid() && !outside ? 0.f : exterior);
+     g_engine.set_spotify_speaker(speaker, enhanced && selected && in_vehicle && !fadingExit,
+                                  cabin_trim * speech_gain);
+-    g_engine.set_spotify_direct(route.force_direct());
++    g_engine.set_spotify_direct(!portable && route.force_direct());
+     g_engine.set_clock_running(running);
+     // Custom tuned near you (your car, or a speaker), whether playing or paused.
+     // (A speaker or car radio on Custom within 40 m counts too, before its song is recognized.)
+@@ -3558,7 +3575,7 @@ void VISE_CALL on_tick(void*, double dt)
+         (k_pause && custom_selected_prev && !g_user_paused))));
+     // Keep a native session quiet over a menu pause. The media helper can
+     // return it to the desktop on a real departure or an explicit user pause.
+-    g_engine.set_spotify_native_selected(audible_route == fm::SpotifyRoute::native &&
++    g_engine.set_spotify_native_selected(!portable && audible_route == fm::SpotifyRoute::native &&
+         !g_user_paused && (focused || !g_cfg.pause_unfocused));
+     // Own only the powered Custom stream in the player's vehicle. Never mix into a browser
+     // session, the desktop audio endpoint, another station, or the Direct parked fallback.
+@@ -3617,6 +3634,7 @@ void VISE_CALL on_tick(void*, double dt)
+                  g_game_paused ? "game menu" : !focused && g_cfg.pause_unfocused ? "window focus" : "call");
+         g_engine.set_playing(play_now);
+     }
++    refresh_music_phone(in_vehicle,portable,now);
+     // Publish the tick only once the new play/pause state is visible.
+     g_engine.heartbeat();
+ 
+@@ -4057,6 +4075,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+         }
+     }
+ 
++    logf("vice-phone: R4 phone preview, HUD %s",phone_ui.bind(api.get())?"registered":"unavailable");
+     fm::overlay_bind_vise_hud(api.get());   // VISE 0.5+: the HUD draws in VISE's overlay, not in windows
+     fm::overlay_set_frame_hook(&pause_menu_frame);   // the settings page while no script ticks come (#70)
+     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
+@@ -4080,6 +4099,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
+     { std::lock_guard<std::recursive_mutex> wait(g_pause_menu_mu); }   // a frame that was serving the page is done
+     fm::overlay_unbind_vise_hud();
+     if (g_tick_registered) g_host.unregister_tick(g_tick);
++    phone_ui.stop();phone_portable=false;
+     fm::radio_volume_set(1.0f);
+     g_game_vol_applied = -1;
+     g_tick_registered = false;
+diff --git a/src/vice_phone.hpp b/src/vice_phone.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..88283f4527b198e5833239ac3d9de0ba1e1abba9
+--- /dev/null
++++ b/src/vice_phone.hpp
+@@ -0,0 +1,165 @@
++#pragma once
++#include "vice_phone_draw.hpp"
++#include <vise/game_ui.hpp>
++#include <windows.h>
++#include <xinput.h>
++#include <atomic>
++#include <mutex>
++#include <cstdint>
++
++namespace vicephone {
++enum class Action { none, open, close, play, next, previous, change };
++struct Keys {
++    bool armed=false;
++    unsigned prior=0;
++    uint64_t last=0;
++    Action read(unsigned buttons, uint64_t now) {
++        constexpr unsigned mask=XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_X|XINPUT_GAMEPAD_B|
++            XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER;
++        const auto pressed=buttons & ~prior & mask;
++        prior=buttons;
++        if(!armed){armed=!(buttons&mask);return Action::none;}
++        if(pressed & XINPUT_GAMEPAD_B) return Action::close;
++        if(!pressed || (pressed & (pressed-1)) || now-last<180)return Action::none;
++        last=now;
++        if(pressed==XINPUT_GAMEPAD_X)return Action::change;
++        if(pressed==XINPUT_GAMEPAD_A)return Action::play;
++        return pressed==XINPUT_GAMEPAD_LEFT_SHOULDER?Action::previous:Action::next;
++    }
++};
++// The HUD thread only reads a bounded snapshot. No media, game or filesystem calls there.
++struct Panel {
++    static constexpr uint32_t token=0x56415234;
++    vise_gameui_api_v1 api{};
++    const vise_host_api_v1 *host=nullptr;
++    vise_handle_t hud{};
++    uint64_t picture=0, retry=0, refresh=0, note_end=0, launch=0;
++    uint32_t tile=0;
++    int slot=-1;
++    bool opened=false,disabled=false;
++    unsigned attempts=0;
++    Keys keys;
++    std::mutex mutex;
++    View view;
++    std::string message;
++    std::atomic<uint64_t> updated{0};
++    static void VISE_CALL render(void* self,const vise_draw_api_v1* d) noexcept {
++        auto &p=*static_cast<Panel*>(self);
++        const auto at=p.updated.load();
++        if(!at || !d || GetTickCount64()-at>480)return;
++        try {
++            View v;
++            {std::unique_lock<std::mutex> lock(p.mutex,std::try_to_lock);
++             if(!lock || !p.updated.load())return;
++             v=p.view;}
++            v.x*=d->viewport_width; v.y*=d->viewport_height;
++            v.w*=d->viewport_width; v.h*=d->viewport_height;
++            draw(d,v);
++        } catch (...) {p.updated.store(0);}
++    }
++    bool bind(const vise_host_api_v1* h){
++        if(!h || h->abi_major!=1 || h->abi_minor<4 ||
++           h->size<offsetof(vise_host_api_v1,unregister_hud)+sizeof h->unregister_hud ||
++           !h->register_hud || !h->unregister_hud || !h->query_capability)return false;
++        int32_t cap=0;
++        if(h->query_capability(h->ctx,{"overlay_draw",12},&cap)!=VISE_OK || !cap)return false;
++        if(h->register_hud(h->ctx,&render,this,&hud)!=VISE_OK)return false;
++        host=h;
++        return true;
++    }
++    void close(){
++        updated.store(0);
++        if(opened && api.ctx && api.phone_overlay_set)
++            api.phone_overlay_set(api.ctx,token,0,nullptr);
++        opened=false; keys={}; slot=-1; message.clear(); note_end=0;
++    }
++    void stop(){
++        close();
++        if(host)host->unregister_hud(host->ctx,hud);
++        host=nullptr;
++        if(tile && api.phone_app_remove)api.phone_app_remove(api.ctx,tile);
++        if(picture && api.picture_release)api.picture_release(api.ctx,picture);
++        tile=0;picture=0;api={};
++    }
++    template<class Log> bool prepare(uint64_t now,Log log){
++        if(!host || disabled)return false;
++        if(tile)return true;
++        if(now<retry)return false;
++        retry=now+5000;
++        if(!api.ctx){
++            using Fetch=int (VISE_CALL*)(void*,uint32_t);
++            auto mod=GetModuleHandleW(L"vise_core.dll");
++            auto fetch=mod?reinterpret_cast<Fetch>(GetProcAddress(mod,"vise_core_get_gameui_api")):nullptr;
++            vise_gameui_api_v1 a{};
++            if(!fetch || !fetch(&a,sizeof a) || !a.ctx || a.version!=VISE_GAMEUI_API_VERSION ||
++               a.size<offsetof(vise_gameui_api_v1,phone_overlay_set)+sizeof a.phone_overlay_set ||
++               !a.picture_load||!a.picture_release||!a.phone_app_add||!a.phone_app_remove||
++               !a.phone_app_poll||!a.phone_screen_state||!a.phone_overlay_set||!a.phone_screen_rect||
++               !a.phone_is_open||!a.phone_call_state){
++                if(!attempts++)log("vice-phone: waiting for compatible phone API");
++                return false;
++            }
++            api=a;
++        }
++        if(!picture){
++            const auto s=api.picture_load(api.ctx,"vice-air/vice-air.png","vice_air_record_01",&picture);
++            if(s!=VISE_OK || !picture){
++                picture=0;
++                if(attempts++<3)log("vice-phone: waiting for tile icon (%d)",int(s));
++                return false;
++            }
++        }
++        uint32_t id=0;
++        const auto s=api.phone_app_add(api.ctx,"vice_air_radio","Vice Air",picture,&id);
++        if((s==VISE_OK || s==VISE_ERR_UNAVAILABLE) && id){
++            tile=id;log("vice-phone: registered Vice Air tile (status %d)",int(s));return true;
++        }
++        if(attempts++<3)log("vice-phone: tile registration unavailable (%d)",int(s));
++        return false;
++    }
++    void note(std::string s,uint64_t now){
++        message=std::move(s);note_end=now+1900;refresh=0;
++    }
++    Action poll(bool allowed,unsigned pad,uint64_t now){
++        if(!tile)return Action::none;
++        uint32_t event=0;
++        const bool pressed=api.phone_app_poll(api.ctx,tile,&event)==VISE_OK && event==tile;
++        if(!opened && !pressed)return Action::none;
++        vise_gameui_phone_state_v1 s{}; s.size=sizeof s;
++        vise_gameui_phone_call_info_t call{}; call.size=sizeof call;
++        int32_t on=0;
++        if(!allowed || api.phone_is_open(api.ctx,&on)!=VISE_OK || !on ||
++           api.phone_screen_state(api.ctx,&s)!=VISE_OK || !s.home_active ||
++           (api.phone_call_state(api.ctx,&call)==VISE_OK && call.screen_registered && (call.is_on_call || call.state==VISE_GAMEUI_PHONE_CALL_RINGING))){
++            close();return Action::none;
++        }
++        if(!opened){
++            if(s.native_overlay_busy || s.overlay_token || api.phone_overlay_set(api.ctx,token,1,"Vice Air")!=VISE_OK)return Action::none;
++            opened=true;slot=s.focused_slot;keys={};launch=now;refresh=0;
++            return Action::open;
++        }
++        if(s.overlay_token!=token || (slot>=0 && s.focused_slot>=0 && slot!=s.focused_slot)){
++            close();return Action::close;
++        }
++        if(GetAsyncKeyState(VK_BACK)&0x8000)pad|=XINPUT_GAMEPAD_B;
++        if(GetAsyncKeyState('J')&0x8000)pad|=XINPUT_GAMEPAD_LEFT_SHOULDER;
++        if(GetAsyncKeyState('L')&0x8000)pad|=XINPUT_GAMEPAD_RIGHT_SHOULDER;
++        if(GetAsyncKeyState('K')&0x8000)pad|=XINPUT_GAMEPAD_A;
++        if(GetAsyncKeyState('I')&0x8000)pad|=XINPUT_GAMEPAD_X;
++        if(now-launch<180)return Action::none;
++        const auto act=keys.read(pad,now);
++        if(act==Action::close)close();
++        return act;
++    }
++    void present(View v,uint64_t now){
++        if(!opened)return;
++        if(api.phone_screen_rect(api.ctx,&v.x,&v.y,&v.w,&v.h)!=VISE_OK ||
++           !(v.x>=0 && v.y>=0 && v.w>.02f && v.h>.05f && v.x+v.w<=1.01f && v.y+v.h<=1.01f)){
++            close();return;
++        }
++        if(now<note_end)v.note=message;
++        std::lock_guard<std::mutex> lock(mutex);
++        view=std::move(v);updated.store(now);refresh=now+125;
++    }
++};
++} // namespace vicephone
+diff --git a/src/vice_phone.inc b/src/vice_phone.inc
+new file mode 100644
+index 0000000000000000000000000000000000000000..43baa1d8ad02234e446cdffb1fe62df1e3f6760f
+--- /dev/null
++++ b/src/vice_phone.inc
+@@ -0,0 +1,91 @@
++// Script tick only. Share the radio's selected session and its one playback worker.
++// No tokens, browser tabs, credentials, memory patches or second audio source.
++vicephone::Panel phone_ui;
++bool phone_portable=false;
++uint64_t phone_changing_until=0;
++
++bool service_music_phone(bool allowed,bool car,uint64_t now){
++    using Act=vicephone::Action;
++    if(car || !g_cfg.spotify || g_engine.station_index()!=g_spotify_station)phone_portable=false;
++    if(!phone_ui.prepare(now,[](const char *fmt,int status=0){logf(fmt,status);}))return false;
++    const bool was=phone_ui.opened;
++    const auto cmd=phone_ui.poll(allowed,g_pad_now,now);
++    if(cmd==Act::open)logf("vice-phone: opened (%s)",car?"vehicle":"on foot");
++    if(was && !phone_ui.opened)logf("vice-phone: closed");
++    if(!phone_ui.opened)return was;
++    if(cmd==Act::none || cmd==Act::open)return true;
++    if(g_spotify_station<0 || !g_cfg.spotify){
++        phone_ui.note("Enable Spotify / YouTube Music",now);return true;
++    }
++    if(cmd==Act::change){
++        const bool web=g_cfg.dj_youtube_web;
++        if(!web && !fm::radio_web::from_shortcut().pid){
++            phone_ui.note("Open YouTube Music - Radio",now);return true;
++        }
++        if(web && !fm::streaming_app_installed(1)){
++            phone_ui.note("Open Spotify desktop",now);return true;
++        }
++        std::lock_guard<std::recursive_mutex> lock(g_pause_menu_mu);
++        const auto err=save_option(*fm::menu::field("dj_youtube_web"),web?"1":"0",web?"0":"1");
++        phone_ui.note(err.empty()?"Switching player":"Check Music player in Settings",now);
++        if(err.empty())logf("vice-phone: selected %s",web?"Spotify":"YouTube Music");
++        return true;
++    }
++    if(now<phone_changing_until){phone_ui.note("Switching player",now);return true;}
++    if(car && !g_custom_live && !g_custom_here){
++        phone_ui.note("Tune the car radio to Custom",now);return true;
++    }
++    const bool same=g_engine.station_index()==g_spotify_station;
++    const bool commanded=g_active && !g_user_paused && same;
++    if(cmd==Act::play && commanded){
++        g_user_paused=true;phone_portable=false;
++        phone_ui.note("Paused",now);logf("vice-phone: pause");return true;
++    }
++    if(g_cfg.dj_youtube_web && !fm::radio_web::from_shortcut().pid){
++        phone_ui.note("Open YouTube Music - Radio",now);return true;
++    }
++    if(!same && !g_engine.select_station(g_spotify_station)){
++        phone_ui.note("Enable this source in Settings",now);return true;
++    }
++    if(!request_selected_player(true)){phone_ui.note("Player unavailable",now);return true;}
++    if(cmd==Act::play){
++        g_user_paused=false;
++        phone_portable=!car && !g_custom_here;
++        phone_ui.note("Play requested",now);
++        logf("vice-phone: play (%s)",phone_portable?"portable":"radio");
++    } else {
++        const auto st=fm::spotify_state();
++        if(!same || !st.found || st.target!=1 || fm::radio_web::enabled()!=bool(g_cfg.dj_youtube_web)){
++            phone_ui.note("Start a song in the player first",now);return true;
++        }
++        const bool next=cmd==Act::next;
++        if(next)g_engine.next_track();else g_engine.prev_track();
++        g_np_skip_ms=now;
++        logf("vice-phone: %s track",next?"next":"previous");
++        phone_ui.note(next?"Next requested":"Previous requested",now);
++    }
++    return true;
++}
++
++void refresh_music_phone(bool car,bool portable,uint64_t now){
++    if(!phone_ui.opened || now<phone_ui.refresh)return;
++    vicephone::View v{};
++    v.youtube=g_cfg.dj_youtube_web;
++    v.xbox=xbox_names();
++    const bool source=g_engine.station_index()==g_spotify_station && g_spotify_station>=0 && g_cfg.spotify;
++    const auto media=fm::spotify_state();
++    const bool pending=now<phone_changing_until || fm::radio_web::enabled()!=v.youtube;
++    const bool ready=source && !pending && media.target==1 && media.found;
++    if(ready){
++        v.title=media.title;v.artist=media.artist;
++        v.playing=media.playing && !g_user_paused && g_active;
++        if(media.len_s>0)v.progress=float(media.pos_s/media.len_s);
++    }
++    if(pending)v.mode="SWITCHING PLAYER";
++    else if(car && !g_custom_live && !g_custom_here)v.mode="TUNE TO CUSTOM";
++    else if(!source)v.mode="PRESS PLAY TO SELECT";
++    else if(!ready)v.mode="START A SONG IN THE APP";
++    else v.mode=std::string(car?"IN CAR":portable?"ON FOOT":g_custom_here?"RADIO":"ON FOOT")+
++        (v.playing?"  /  PLAYING":"  /  PAUSED");
++    phone_ui.present(std::move(v),now);
++}
+diff --git a/src/vice_phone_draw.hpp b/src/vice_phone_draw.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0646affe9e0e5d29cb27c6c4d62180c769cda39c
+--- /dev/null
++++ b/src/vice_phone_draw.hpp
+@@ -0,0 +1,181 @@
++#pragma once
++
++#include <vise.h>
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <string>
++#include <string_view>
++
++namespace vicephone {
++
++struct View {
++    float x = 0, y = 0, w = 0, h = 0;
++    std::string title, artist, player, mode, note;
++    bool playing = false, youtube = false, xbox = true;
++    float progress = 0;
++};
++
++namespace detail {
++
++// All measurements and drawing stay inside one HUD callback. Never retain the ABI table.
++struct Canvas {
++    struct Color { float r, g, b; };
++    const vise_draw_api_v1* d;
++    bool px;
++    float base = 16;
++
++    explicit Canvas(const vise_draw_api_v1* api) : d(api),
++        px(api->size >= offsetof(vise_draw_api_v1, measure_text_px) + sizeof(api->measure_text_px)
++           && api->draw_text_px && api->measure_text_px) {
++        if (!px && d->measure_text) {
++            float w = 0, h = 0;
++            d->measure_text(d->ctx, {"Mg", 2}, 1, &w, &h);
++            if (h > 0 && std::isfinite(h)) base = h;
++        }
++    }
++
++    void box(float x, float y, float w, float h, Color c, float round = 0) const {
++        if (w > 0 && h > 0)
++            d->draw_rect(d->ctx, x, y, w, h, c.r, c.g, c.b, 1, round);
++    }
++    void disc(float x, float y, float r, Color c) const {
++        box(x - r, y - r, 2*r, 2*r, c, r);
++    }
++    void stroke(float x, float y, float u, float v, float t, Color c) const {
++        d->draw_line(d->ctx, x, y, u, v, c.r, c.g, c.b, 1, t);
++    }
++
++    // Bound work on long metadata. Cut on UTF-8 code point boundaries and measure
++    // with the same font, scale and weight used to render the final single line.
++    void label(float x, float y, float width, float size, Color color,
++               std::string_view src, int weight = VISE_TEXT_WEIGHT_REGULAR,
++               int align = VISE_TEXT_ALIGN_CENTER) const {
++        if (src.empty() || width <= 0 || (!px && !d->draw_text)) return;
++        char buf[260];
++        auto boundary = [&](size_t n) {
++            while (n && n < src.size() && (static_cast<unsigned char>(src[n]) & 0xc0) == 0x80) --n;
++            return n;
++        };
++        size_t len = boundary((std::min)(size_t(256), src.size()));
++        for (size_t i = 0; i < len; ++i) buf[i] = (unsigned char)src[i] < 32 ? ' ' : src[i];
++        float h = size;
++        auto fits = [&](size_t n) {
++            float w = size * static_cast<float>(n);
++            if (px) d->measure_text_px(d->ctx, {buf,n}, size, weight, &w, &h);
++            else if (d->measure_text) d->measure_text(d->ctx, {buf,n}, size/base, &w, &h);
++            return w <= width;
++        };
++        if (len < src.size() || !fits(len)) {
++            size_t lo = 0, hi = len;
++            while (lo < hi) {
++                size_t mid = (lo + hi + 1)/2;
++                if (fits(boundary(mid))) lo = mid;
++                else hi = mid - 1;
++            }
++            len = boundary(lo);
++            for (;;) {
++                buf[len] = buf[len + 1] = buf[len + 2] = '.';
++                if (fits(len + 3)) { len += 3; break; }
++                if (!len) return;
++                len = boundary(len - 1);
++            }
++        }
++        buf[len] = 0;
++        y -= (h > 0 && std::isfinite(h) ? h : size) * 0.5f;
++        if (px) d->draw_text_px(d->ctx, x, y, {buf,len}, size, weight, color.r,color.g,color.b,1,align);
++        else d->draw_text(d->ctx, x, y, {buf,len}, size/base, color.r,color.g,color.b,1,align);
++    }
++};
++
++} // namespace detail
++
++inline void draw(const vise_draw_api_v1* d, const View& v) {
++    if (!d || d->size < offsetof(vise_draw_api_v1, draw_text_px) || !d->draw_rect || !d->draw_line
++        || !std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.w) || !std::isfinite(v.h)
++        || v.w < 64 || v.h < 96) return;
++    using Color = detail::Canvas::Color;
++    constexpr Color ink{.025f,.084f,.10f}, panel{.052f,.16f,.18f}, teal{.09f,.28f,.29f},
++        mint{.32f,.95f,.79f}, pink{1,.36f,.53f}, gold{1,.77f,.41f},
++        white{.96f,.99f,.98f}, muted{.68f,.81f,.81f}, black{.016f,.045f,.07f};
++    constexpr int bold = VISE_TEXT_WEIGHT_BOLD, medium = VISE_TEXT_WEIGHT_SEMIBOLD;
++    const detail::Canvas c(d);
++    const float s = (std::min)(v.w/336, v.h/524);
++    auto X = [&](float u) { return v.x + v.w*u/336; };
++    auto Y = [&](float u) { return v.y + v.h*u/524; };
++    const float mid = X(168), left = X(20), right = X(316), width = right - left;
++    c.box(v.x,v.y,v.w,v.h,ink,15*s);
++
++    // Station mark and active source.
++    constexpr int levels[] = {7,14,22,12,6};
++    for (int i = 0; i < 5; ++i)
++        c.box(left + i*5*s, Y(31)-levels[i]*s/2, 3*s, levels[i]*s, i < 3 ? mint : pink, 1.5f*s);
++    c.label(left+32*s,Y(31),103*s,19*s,white,"VICE AIR",bold,VISE_TEXT_ALIGN_LEFT);
++    c.box(right-149*s,Y(31)-14*s,149*s,28*s,panel,14*s);
++    c.disc(right-135*s,Y(31),4*s,v.youtube ? pink : mint);
++    const std::string_view player = v.player.empty()
++        ? (v.youtube ? "YouTube Music" : "Spotify") : std::string_view(v.player);
++    c.label(right-66*s,Y(31),118*s,14*s,white,player,medium);
++
++    // An original vinyl sleeve. The two waveforms and sunset label are all geometry.
++    const float cy = Y(144);
++    c.box(left,Y(60),width,Y(228)-Y(60),panel,16*s);
++    constexpr int wave[] = {10,23,39,18,56,82,39,60,28,45};
++    for (int sign : {-1,1}) {
++        for (int i = 0; i < 10; ++i) {
++            float h = wave[sign < 0 ? i : 9-i]*s;
++            c.box(mid+sign*(133-i*7)*s-2*s,cy-h/2,4*s,h,i%3 ? teal : (sign < 0 ? mint : pink),2*s);
++        }
++    }
++    c.disc(mid,cy,75*s,teal);
++    c.disc(mid,cy,73*s,black);
++    for (int radius : {65,55,45}) {
++        c.disc(mid,cy,radius*s,panel);
++        c.disc(mid,cy,(radius-2)*s,black);
++    }
++    c.disc(mid,cy,34*s,pink);
++    c.disc(mid,cy-6*s,20*s,gold);
++    for (int i = 0; i < 4; ++i) {
++        float half = (33-i*i)*s;
++        c.box(mid-half,cy+(4+i*6)*s,half*2,3*s,black,1.5f*s);
++    }
++    c.disc(mid,cy,5*s,black);
++    c.disc(mid,cy,2*s,white);
++
++    if (!v.note.empty()) c.label(mid,Y(247),width,15*s,gold,v.note,medium);
++    else c.label(mid,Y(247),width,14*s,mint,v.mode.empty() ? (v.playing ? "PLAYING" : "PAUSED")
++                                                          : std::string_view(v.mode),medium);
++    c.label(mid,Y(277),width,23*s,white,v.title.empty() ? "No track selected" : std::string_view(v.title),bold);
++    c.label(mid,Y(305),width,17*s,muted,v.artist,medium);
++    const float progress = std::isfinite(v.progress) ? std::clamp(v.progress,0.f,1.f) : 0;
++    c.box(left,Y(335)-2*s,width,4*s,teal,2*s);
++    c.box(left,Y(335)-2*s,width*progress,4*s,mint,2*s);
++    c.disc(left+width*progress,Y(335),5*s,white);
++
++    // Transport controls. Draw the shapes explicitly for fonts without media glyphs.
++    const float ty = Y(385);
++    auto triangle = [&](float x, int dir, Color color) {
++        for (int i = 0; i < 12; ++i) {
++            float h = (21-i*1.8f)*s;
++            c.box(x+(i-6)*dir*1.3f*s,ty-h/2,1.7f*s,h,color);
++        }
++    };
++    for (int sign : {-1,1}) {
++        const float x = X(168+sign*99.f);
++        triangle(x,sign,white);
++        c.box(x+sign*11*s-1.5f*s,ty-10*s,3*s,20*s,white,1*s);
++        c.label(x,Y(430),94*s,14*s,muted,v.xbox ? (sign<0?"LB  Prev":"RB  Next") : (sign<0?"L1  Prev":"R1  Next"),medium);
++    }
++    c.disc(mid,ty,29*s,mint);
++    if (v.playing) {
++        for (int sign : {-1,1}) c.box(mid+(sign*5-3)*s,ty-10*s,6*s,20*s,ink,1.5f*s);
++    } else triangle(mid+1*s,1,ink);
++    c.label(mid,Y(430),96*s,14*s,white,v.xbox ? (v.playing ? "A  Pause" : "A  Play")
++                                            : (v.playing ? "Cross  Pause" : "Cross  Play"),medium);
++    c.stroke(left,Y(454),right,Y(454),s,teal);
++    c.label(left,Y(485),184*s,15*s,gold,v.xbox ? "X   Switch player" : "Square   Switch player",
++            medium,VISE_TEXT_ALIGN_LEFT);
++    c.label(right,Y(485),100*s,15*s,pink,v.xbox ? "B   Back" : "Circle   Back",medium,VISE_TEXT_ALIGN_RIGHT);
++}
++
++} // namespace vicephone
