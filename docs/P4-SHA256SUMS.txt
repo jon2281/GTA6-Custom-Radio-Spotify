@@ -1,0 +1,3 @@
+a1483828e5cbec50f11180a81bc17d75a4bfe138343243797b7b02ab8de3a21a  Vice-Air-Fennec-Importer-P4.zip
+c1bef0ca8cecf7be1b788c15df7b4d97f4e8f77707c2b027bbc05ace13d2970a  Vice-Air-News-Desk-P4.zip
+e3fca4b12d4633c3ed1673ebb4a20b3d9c4630c32efe4a4e2bf2bcd105e6ea34  Vice-Air-Radio-Phone-P4-Windows-x64.zip
