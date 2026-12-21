@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="344" viewBox="0 0 1440 344" role="img" aria-labelledby="title desc">
+  <title id="title">Vice Air Radio</title>
+  <desc id="desc">In-car audio and phone player. A sunset record spins above a palm-lined waterfront.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" x2="1" y1=".2" y2=".85">
+      <stop stop-color="#102f43"/>
+      <stop offset=".49" stop-color="#0b1327"/>
+      <stop offset="1" stop-color="#432143"/>
+    </linearGradient>
+    <radialGradient id="record">
+      <stop offset=".45" stop-color="#10223a"/>
+      <stop offset=".8" stop-color="#071125"/>
+      <stop offset="1" stop-color="#0e1c32"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".96" y2="1">
+      <stop stop-color="#4bf4df"/>
+      <stop offset=".53" stop-color="#6383a3"/>
+      <stop offset="1" stop-color="#ff4786"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" x2=".1" y1="0" y2="1">
+      <stop stop-color="#ffc461"/>
+      <stop offset=".42" stop-color="#ff8269"/>
+      <stop offset="1" stop-color="#ff287e"/>
+    </linearGradient>
+    <linearGradient id="dusk">
+      <stop stop-color="#17344a"/>
+      <stop offset=".55" stop-color="#28324f"/>
+      <stop offset="1" stop-color="#693656"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#162c43"/>
+      <stop offset="1" stop-color="#081326"/>
+    </linearGradient>
+    <pattern id="windows" patternUnits="userSpaceOnUse" width="15" height="19">
+      <path fill="#ffa37f" opacity=".72" d="M2 3h5v3H2z"/>
+      <path fill="#f85283" opacity=".5" d="M10 10h3v4h-3z"/>
+    </pattern>
+    <clipPath id="edge"><rect width="1440" height="344" rx="28"/></clipPath>
+    <clipPath id="label"><circle cx="1090" cy="174" r="128"/></clipPath>
+    <g id="grooves" fill="none" stroke-width="1.6" stroke="#4b8ba0">
+      <circle r="143"/><circle r="149"/><circle r="155"/><circle r="161"/>
+      <circle r="173"/><circle r="179"/><circle r="185"/><circle r="191"/>
+      <circle r="203"/><circle r="209"/><circle r="215"/><circle r="221"/>
+    </g>
+    <!-- Bent trunk, drooping fronds and a pair of windward leaves. -->
+    <g id="palm" fill="#071020">
+      <path d="M-32 203Q-40 95-3-3L3 0Q-25 84-14 203Z"/>
+      <path d="M-1 2Q-56-61-112-10Q-87-23-68-19L-78-14Q-52-20-37-11L-50-10Q-24-8-1 2Z"/>
+      <path d="M1 1Q-51-19-87 47Q-69 27-53 23L-60 34Q-37 17-29 16L-35 25Q-16 9 1 5Z"/>
+      <path d="M1 1Q-43 16-37 81Q-30 52-24 47L-23 57Q-18 35-10 29L-9 41Q-2 14 4 2Z"/>
+      <path d="M-4 4Q-30-70-86-68Q-64-60-48-42L-59-46Q-41-35-32-24L-44-28Q-21-16-4 4Z"/>
+      <path d="M-4 1Q-19-61 35-83Q14-67 10-52L19-57Q6-42 6-28L14-36Q4-15 2 3Z"/>
+      <path d="M-6 1Q44-66 104-27Q73-36 59-30L68-26Q43-29 31-17L44-19Q20-9 3 4Z"/>
+      <path d="M-3-2Q63-28 98 35Q75 16 61 14L70 24Q48 11 34 11L45 19Q20 7 1 6Z"/>
+      <path d="M0-3Q46 3 48 68Q41 48 30 42L34 54Q23 32 18 30L21 43Q10 16-3 7Z"/>
+    </g>
+  </defs>
+  <g clip-path="url(#edge)">
+    <rect width="1440" height="344" fill="url(#sky)"/>
+    <!-- Fine concentric cuts carry the record into the night skyline. -->
+    <g transform="translate(1090 174)">
+      <circle r="253" fill="url(#record)" stroke="url(#rim)" stroke-width="6"/>
+      <use xlink:href="#grooves" opacity=".32"/>
+      <g fill="none" stroke-linecap="round">
+        <circle r="136" stroke="#293f57" stroke-width="3"/>
+        <circle r="233" stroke="#35465b" stroke-width="2"/>
+        <path d="M-234 33A236 236 0 0 1-151-181" stroke="#4bf4df" stroke-width="8"/>
+        <path d="M-222-16A223 223 0 0 1-176-136" stroke="#2dc8c1" stroke-width="3"/>
+        <path d="M207-116A237 237 0 0 1 222 83" stroke="#fc4386" stroke-width="7"/>
+        <path d="M210-72A222 222 0 0 1 220 29" stroke="#b7477e" stroke-width="3"/>
+      </g>
+    </g>
+    <g clip-path="url(#label)">
+      <rect x="962" y="46" width="256" height="256" fill="url(#sun)"/>
+      <path fill="#0d1b31" d="M951 173h278v5H951zM951 191h278v7H951zM951 210h278v9H951zM951 230h278v11H951zM951 251h278v13H951zM951 273h278v16H951z"/>
+    </g>
+    <path fill="#f1ffff" stroke="#0b1327" stroke-width="6" d="M1017 111h42l30 63 54-90h46l-92 147h-29Z"/>
+    <!-- Hotels and a rooftop beacon across the bay. -->
+    <path fill="url(#dusk)" d="M762 290v-19h36v-24h9v-17h24v41h37v-69h25v-10h20v43h19v-16h27v50h37v-13h21v24h134v-25h28v-43h27v31h20v-91h17v-17h21v17h12v61h11v-25h31v44h15v-67h54v67h27v-20h26v116Z"/>
+    <path fill="url(#windows)" d="M873 213h32v50h-32zM1231 159h38v95h-38zM1336 174h42v70h-42z"/>
+    <path d="M1253 135v-32m-11 48v-14h21v14m69 15h54" fill="none" stroke="#fe7490" stroke-width="2"/>
+    <circle cx="1253" cy="102" r="3.4" fill="#ffb46a"/>
+    <path fill="#0a1226" d="M751 284h80v-9h20v-19h32v11h45v-17h26v-16h27v49h35v-8h24v15h100v-7h41v-14h18v-24h17v-8h32v12h22v-22h25v44h34v-25h17v-10h44v24h50v84H751Z"/>
+    <path d="M807 280h20m33-17h16m329-12h24m86 25h17m20-31h27" stroke="#43d2cb" stroke-width="3" stroke-linecap="round"/>
+    <path d="M868 285h572v59H868z" fill="url(#sea)"/>
+    <path d="M897 292h78m-104 10h48m51 17h42m192-18h104m-117 17h48m-334 12h20" stroke="#298396" stroke-width="2.5" opacity=".54"/>
+    <path d="M1027 288h126m-108 9h62m10 0h20m-76 10h61m-50 11h27m-8 13h17" stroke="#fd5489" stroke-width="4" stroke-linecap="round"/>
+    <use xlink:href="#palm" transform="translate(1398 97) scale(1.34)"/>
+    <use xlink:href="#palm" transform="translate(1316 207) scale(-.75 .78)"/>
+    <use xlink:href="#palm" transform="translate(861 224) scale(.63)"/>
+    <!-- The wordmark and signal are independent of the landscape. -->
+    <g font-family="Arial, Helvetica, sans-serif">
+      <g fill="none" stroke-linecap="round" stroke-width="7">
+        <path stroke="#55f6df" d="M89 96v12m13-22v32m13-42v52"/>
+        <path stroke="#ff6a86" d="M128 86v32m13-22v12"/>
+      </g>
+      <text x="169" y="111" font-size="24" letter-spacing="3.8" font-weight="700" fill="#d3e7ef">IN-CAR AUDIO <tspan fill="#ff7291"> / </tspan> PHONE PLAYER</text>
+      <g transform="translate(72 240) skewX(-9)" font-size="100" letter-spacing="-5" font-weight="900">
+        <text fill="#f3fcff">Vice Air</text>
+        <text x="420" fill="#54f4dc">Radio</text>
+      </g>
+    </g>
+  </g>
+</svg>
