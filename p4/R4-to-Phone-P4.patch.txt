@@ -1,0 +1,3585 @@
+diff --git a/package/plugins/gta6-custom-radio/radio.ini b/package/plugins/gta6-custom-radio/radio.ini
+index c626d590fef5f49261f31d48e546f410e2e397da..d035ae068e6109f479a92763c375b14a87143a22 100644
+--- a/package/plugins/gta6-custom-radio/radio.ini
++++ b/package/plugins/gta6-custom-radio/radio.ini
+@@ -228,6 +228,8 @@ dj_spacing_seconds=30
+ dj_song_names=1
+ dj_local_updates=1
+ dj_local_minutes=3
++; Experimental game news can interrupt music while searching. 0 turns it off.
++dj_news_minutes=0
+ ; Playback > Player controls > Music player. 0 selects Spotify, 1 selects YouTube Music - Radio.
+ dj_youtube_web=1
+ 
+diff --git a/src/capture_rate.hpp b/src/capture_rate.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..51f40aa0325c565511c071f7e44556c6d535aa3a
+--- /dev/null
++++ b/src/capture_rate.hpp
+@@ -0,0 +1,60 @@
++// capture_rate.hpp  --  the rate a recording really arrives at (#118).
++//
++// The app recordings ask Windows for 48 kHz, but on some PCs the frames come at the app's own
++// rate (Spotify and Apple Music play at 44.1 kHz). Taken as 48 kHz, that plays about 9% too fast
++// and runs dry every few seconds. Frames are counted against the clock while they keep coming;
++// a standard rate that two windows in a row agree on is used from then on.
++#pragma once
++
++#include <cmath>
++#include <cstdint>
++
++namespace fm {
++
++struct CaptureRate {
++    unsigned rate = 48000;     // the rate the frames are taken as
++    unsigned measured = 0;     // last window's measurement, rounded
++    double window = 4.0;       // seconds per measurement
++
++    // A packet of n frames arrived at now (seconds). Returns true when rate changed.
++    bool add(uint32_t n, double now)
++    {
++        // A gap (the app paused, or the recording restarted) starts a new window. Frames that
++        // arrive with the window's first packet were recorded before it started: not counted.
++        if (start_ < 0 || now - last_ > 0.25) { start_ = now; last_ = now; frames_ = 0; return false; }
++        last_ = now;
++        frames_ += n;
++        if (now - start_ < window) return false;
++        const double r = (double)frames_ / (now - start_);
++        start_ = now;
++        frames_ = 0;
++        measured = (unsigned)std::lround(r);
++        const unsigned snap = nearest(r);
++        if (!snap) { agree_ = 0; return false; }
++        if (snap == rate) { agree_ = 0; candidate_ = 0; return false; }
++        if (snap != candidate_) { candidate_ = snap; agree_ = 1; return false; }
++        if (++agree_ < 2) return false;
++        rate = snap;
++        agree_ = 0;
++        candidate_ = 0;
++        return true;
++    }
++    void gap() { start_ = -1; }
++
++    // The standard rate within 2.5% of r, or 0.
++    static unsigned nearest(double r)
++    {
++        static const unsigned k[] = {22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000};
++        for (unsigned s : k)
++            if (std::fabs(r - s) <= s * 0.025) return s;
++        return 0;
++    }
++
++private:
++    double start_ = -1, last_ = 0;
++    uint64_t frames_ = 0;
++    unsigned candidate_ = 0;
++    int agree_ = 0;
++};
++
++} // namespace fm
+diff --git a/src/game_audio.cpp b/src/game_audio.cpp
+index eafebdeb61ca56a81c5032dc935f309058ff0b47..e3d9fa5ddf9788a8c3b04bd3b8e41593ae25dc6a 100644
+--- a/src/game_audio.cpp
++++ b/src/game_audio.cpp
+@@ -1214,6 +1214,7 @@ float game_feed_ahead()
+     return before < 0.001 ? 0.0f : (float)(level(from, at + kRate * 12 / 100) / before);
+ }
+ 
++void game_audio_let_through() { g_switch_until = 0; }
+ void game_audio_song_sent() { g_switch_until = GetTickCount64() + 600; }
+ 
+ void game_feed_flush()
+diff --git a/src/game_audio.hpp b/src/game_audio.hpp
+index e171f53f1e4bfa3ed821a8af56c474ff83ba6b4d..9b3be0271f4b4abec9c76da74fc31a1d6fa32e00 100644
+--- a/src/game_audio.hpp
++++ b/src/game_audio.hpp
+@@ -69,6 +69,7 @@ void game_feed_end_parked(bool resume_native);
+ float game_feed_ahead();
+ // Custom's hidden song was just made to jump: its new stream stays silent until it is recognized.
+ void game_audio_song_sent();
++void game_audio_let_through();
+ // Custom is heard right now (your car on Custom, or a speaker near you): its DJ voice is silenced.
+ void game_audio_set_custom_playing(bool on);
+ // True if a Custom stream got your music within the last `ms` milliseconds.
+diff --git a/src/hud_font.hpp b/src/hud_font.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8eeefc4dc435729f91b263644c1f1a09de7da94c
+--- /dev/null
++++ b/src/hud_font.hpp
+@@ -0,0 +1,84 @@
++#pragma once
++// The HUD's fonts and button pictures for VISE's overlay.
++//
++// VISE reads them only from its own scripts folder, by relative path; a path to the radio's folder or to
++// C:\Windows\Fonts is refused. So they are copied to scripts\gta6-custom-radio-hud at the start.
++//
++// VISE sizes a font by its whole line (ascent + descent), Windows by its letters (the em square). The same number
++// gives smaller text in VISE, so line_ratio() converts: the HUD then has one size with every VISE version.
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <system_error>
++#include <vector>
++
++namespace fm::hud_font {
++namespace fs = std::filesystem;
++inline constexpr char kDir[] = "gta6-custom-radio-hud/";
++
++// Line height / em size of a TrueType or OpenType font; 0 when it isn't one.
++inline float line_ratio(const std::vector<unsigned char>& d)
++{
++    const auto u16 = [&](size_t at) -> unsigned { return at + 2 <= d.size() ? (d[at] << 8 | d[at + 1]) : 0u; };
++    const auto u32 = [&](size_t at) -> size_t { return (size_t)u16(at) << 16 | u16(at + 2); };
++    if (d.size() < 12) return 0.f;
++    size_t head = 0, hhea = 0;
++    for (unsigned i = 0, n = u16(4); i < n; ++i) {
++        const size_t at = 12 + 16 * (size_t)i;
++        if (at + 16 > d.size()) return 0.f;
++        if (!memcmp(&d[at], "head", 4)) head = u32(at + 8);
++        if (!memcmp(&d[at], "hhea", 4)) hhea = u32(at + 8);
++    }
++    if (!head || !hhea) return 0.f;
++    const unsigned em = u16(head + 18);
++    const int line = (int16_t)u16(hhea + 4) - (int16_t)u16(hhea + 6);
++    const float k = em ? (float)line / (float)em : 0.f;
++    return k >= 0.5f && k <= 3.f ? k : 0.f;
++}
++
++inline float file_ratio(const fs::path& p)
++{
++    std::ifstream f(p, std::ios::binary);
++    if (!f) return 0.f;
++    return line_ratio({std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()});
++}
++
++// Copies only what changed: a font the user replaced is picked up at the next start.
++inline bool copy_changed(const fs::path& from, const fs::path& to)
++{
++    std::error_code a, b, c, d;
++    if (fs::file_size(from, a) == fs::file_size(to, b) && !a && !b &&
++        fs::last_write_time(from, c) == fs::last_write_time(to, d) && !c && !d)
++        return true;
++    std::error_code e;
++    return fs::copy_file(from, to, fs::copy_options::overwrite_existing, e) && !e;
++}
++
++struct Ready {
++    float body = 0.f, heading = 0.f;   // line ratio of each copied font; 0 = not there
++    int pictures = 0;
++};
++
++// theme: the radio's radio-menu-theme folder; its sibling "fonts" has the spare for each font.
++inline Ready prepare(const fs::path& theme, const fs::path& scripts)
++{
++    Ready r;
++    if (theme.empty() || scripts.empty()) return r;
++    const fs::path out = scripts / kDir;
++    std::error_code e;
++    fs::create_directories(out / "prompts", e);
++    const auto font = [&](const char* name, const char* spare) {
++        for (const fs::path& from : {theme / name, theme.parent_path() / "fonts" / spare})
++            if (const float k = file_ratio(from); k > 0.f && copy_changed(from, out / name)) return k;
++        return 0.f;
++    };
++    r.body = font("body.ttf", "Barlow-SemiBold.ttf");
++    r.heading = font("heading.ttf", "BarlowCondensed-Bold.ttf");
++    for (fs::directory_iterator it(theme / "prompts", e), end; !e && it != end; it.increment(e))
++        if (it->path().extension() == ".png" && copy_changed(it->path(), out / "prompts" / it->path().filename())) ++r.pictures;
++    return r;
++}
++} // namespace fm::hud_font
+diff --git a/src/logo_off.cpp b/src/logo_off.cpp
+index b1d9c2779e0b515964ed537e1847e528f2d5a5ec..2abf359c1531c2f7f9079c6313c9f5ad4c2ddd04 100644
+--- a/src/logo_off.cpp
++++ b/src/logo_off.cpp
+@@ -270,6 +270,16 @@ std::wstring logo_off_file(const std::wstring& logo)
+     return GetFileAttributesW(off.c_str()) != INVALID_FILE_ATTRIBUTES ? off : std::wstring{};
+ }
+ 
++std::wstring vise_scripts_folder()
++{
++    HMODULE core = GetModuleHandleW(L"vise_core.dll");
++    wchar_t path[MAX_PATH * 2] = {};
++    const DWORD n = core ? GetModuleFileNameW(core, path, (DWORD)std::size(path)) : 0;
++    if (!n || n >= std::size(path)) return {};
++    const std::wstring file(path);
++    return scripts_folder(file.substr(0, file.find_last_of(L"\\/")));
++}
++
+ bool logo_pictures_start(LogFn log, const std::wstring& logo, const std::wstring& off)
+ {
+     g_log = log;
+diff --git a/src/logo_off.hpp b/src/logo_off.hpp
+index 61127378d24b2e1ff95a924010d170e8665a3c7b..f2b0f6c6abd8397cf59dd137ffc07e631fe12ac0 100644
+--- a/src/logo_off.hpp
++++ b/src/logo_off.hpp
+@@ -70,6 +70,9 @@ constexpr uint64_t kCustomLogoAsset = ui_texture_key("radio_mudclub");
+ // "<logo>-off.png" beside the logo file, or "" when there is none.
+ std::wstring logo_off_file(const std::wstring& logo);
+ 
++// VISE's scripts folder, the only place its overlay reads fonts and pictures from. "" without VISE.
++std::wstring vise_scripts_folder();
++
+ // Once, at the start (any thread): the off picture, and where VISE is (the folder of vise_core.dll; its scripts
+ // folder from vise.ini).
+ // Custom's logo (empty: the CUSTOM artwork) and the optional off logo through VISE's pictures (VISE 0.4+).
+diff --git a/src/menu_catalog.inc b/src/menu_catalog.inc
+index d9d9b003afcad9d9bbe7606e3db227ed7c9abe76..652fee4c77090c5be64ef58664eff0aff1642220 100644
+--- a/src/menu_catalog.inc
++++ b/src/menu_catalog.inc
+@@ -65,13 +65,14 @@
+ {"vol_bar_height","Vol bar height","Wheel & appearance","0.085","float","",0,1,false,Tier::ini,"Height of the wheel volume indicator relative to screen height."},
+ {"vol_bar_seconds","Volume indicator duration (s)","Wheel & appearance","2","float","",0,10,false,Tier::ini,"Seconds the bar stays on the open wheel before a half-second fade."},
+ {"dj_youtube_web","Music player","Playback & volume","1","choice","0|1",0,0,false,Tier::regular,"Choose Spotify or YouTube Music for the desktop source.","Open YouTube Music - Radio first, then play and pause a song. This choice is saved. Playlist links work separately."},
+-{"dj_enabled","Radio DJ","Playback & volume","1","bool","",0,0,false,Tier::regular,"Enable DJ lines and local reports on Custom.","Tune to Custom in a vehicle with game audio on. The DJ uses Spotify or YouTube Music and skips busy moments."},
+-{"dj_voice","DJ voice","Playback & volume","1","choice","0|1|2",0,0,false,Tier::regular,"Choose the DJ for jokes and station breaks.","Applies to the next line. The original Fennec pack is optional. If it is missing, Studio male plays instead. Local reports have their own voice."},
++{"dj_enabled","Radio DJ","Playback & volume","1","bool","",0,0,false,Tier::regular,"Enable DJ lines, local reports and game news on Custom.","Tune to Custom in a vehicle with game audio on. The DJ uses Spotify or YouTube Music and skips busy moments."},
++{"dj_voice","DJ voice","Playback & volume","1","choice","0|1|2",0,0,false,Tier::regular,"Choose the DJ for jokes and comments after the news.","Applies to the next line. The original Fennec pack is optional. If it is missing, Studio male plays instead. Local reports have their own voice."},
+ {"dj_voice_percent","DJ volume","Playback & volume","70","int","",0,100,false,Tier::regular,"Adjust DJ and local reporter volume over the music."},
+ {"dj_spacing_seconds","Time between DJ lines","Playback & volume","30","int","",10,600,false,Tier::regular,"Set the shortest gap between DJ lines.","The DJ waits for a track change after this many seconds."},
+ {"dj_song_names","Spoken song IDs","Playback & volume","1","bool","",0,0,false,Tier::regular,"Occasional song and artist introductions with an offline Windows voice.","Only short, available titles are announced. The music keeps playing when a title is unavailable."},
+-{"dj_local_updates","Local updates","Playback & volume","1","bool","",0,0,false,Tier::regular,"Hear short reports about events in your current game.","A second voice covers recent events."},
++{"dj_local_updates","Local updates","Playback & volume","1","bool","",0,0,false,Tier::regular,"Hear short reports about events in your current game.","A second voice covers recent events. These reports are separate from the game's own news."},
+ {"dj_local_minutes","Local update interval","Playback & volume","3","int","",1,30,false,Tier::regular,"Set the minimum time between local reports.","A new report needs a relevant event, so you may hear longer gaps."},
++{"dj_news_minutes","Game news interval","Playback & volume","0","int","",0,120,false,Tier::regular,"Set how often to look for the game's own news. Zero turns it off.","Experimental. Searching can interrupt music for a few seconds. A bulletin may be unavailable or unrelated to your actions."},
+ {"spotify_auto_car","Music on vehicle entry","Playback & volume","0","bool","",0,0,false,Tier::regular,"Start Spotify or the selected YouTube source when you enter a car.","Tune to Custom for game audio. When Follow car radio power is off, music can use Direct on another station."},
+ {"spotify_keep_pause","Remember pause between cars","Playback & volume","0","bool","",0,0,false,Tier::regular,"Keep music paused across vehicle changes until you resume playback."},
+ {"spotify_car_memory","Volume by car","Playback & volume","1","bool","",0,0,false,Tier::regular,"Remember each car's music volume for this session.","The radio wheel and volume hotkeys adjust this car. The main Volume slider sets the base level for all cars."},
+diff --git a/src/menu_live.inc b/src/menu_live.inc
+index c424531b8d0e34faab449d8d8915fdfce0616ec1..762113b2bf78d1e45b9c41aafd9b3cd70244f67b 100644
+--- a/src/menu_live.inc
++++ b/src/menu_live.inc
+@@ -53,6 +53,7 @@ LIVE("dj_spacing_seconds",dj_spacing_seconds)
+ LIVE("dj_song_names",dj_song_names)
+ LIVE("dj_local_updates",dj_local_updates)
+ LIVE("dj_local_minutes",dj_local_minutes)
++LIVE("dj_news_minutes",dj_news_minutes)
+ LIVE("spotify_auto_car",spotify_auto_car)
+ LIVE("spotify_keep_pause",spotify_keep_pause)
+ LIVE("spotify_exit_y",spotify_exit_y)
+diff --git a/src/menu_native.inc b/src/menu_native.inc
+index 8d5236083d6bd128895f134e22552a1de80fd199..31b9a6e2b65705b3bcc7b93c3b0f574523de6972 100644
+--- a/src/menu_native.inc
++++ b/src/menu_native.inc
+@@ -365,7 +365,7 @@ void NativePane::refresh(){
+                     max=int(std::round(f->high*scale))-minimum;
+                     now=std::clamp(int(std::round(x*scale))-minimum,0,max);
+                     if(f->key=="spotify_parked_seconds" || f->key=="dj_spacing_seconds")label+=" (seconds)";
+-                    else if(f->key=="dj_local_minutes")label+=" (minutes)";
++                    else if(f->key=="dj_local_minutes" || f->key=="dj_news_minutes")label+=" (minutes)";
+                     else if(f->key=="outside_range")label+=" (m)";
+                     else if(spotify_timing(*f))label+=" (ms)";
+                     else if(!p && !unit(*f).empty())label+=" ("+unit(*f)+")";
+@@ -387,7 +387,7 @@ void NativePane::refresh(){
+                     stride=50;
+                     if(enabled)paragraph("Current: "+display+" of "+std::to_string(cache)+" MiB cache"
+                         "\nSelect to enter an exact size.");
+-                }else if(f->key=="dj_spacing_seconds" || f->key=="dj_local_minutes"){
++                }else if(f->key=="dj_spacing_seconds" || f->key=="dj_local_minutes" || f->key=="dj_news_minutes"){
+                     stride=int(step(*f));
+                     if(enabled)paragraph("Current setting is "+display+". Select to enter an exact value.");
+                 }else if(f->key=="spotify_parked_seconds"){
+diff --git a/src/menu_pause_row.cpp b/src/menu_pause_row.cpp
+index 88b68dbcbb5aeffa09dc54c5cfbdc2c9a5acc3e2..053fe312dbec32b33c838a53f87724b5bd5b84ca 100644
+--- a/src/menu_pause_row.cpp
++++ b/src/menu_pause_row.cpp
+@@ -211,7 +211,9 @@ void install(LogFn log,const menu::Actions& actions,const vise_host_api_v1* host
+     auto init=MH_Initialize();
+     if(init!=MH_OK && init!=MH_ERROR_ALREADY_INITIALIZED){cr_log("UI initialization failed");return;}
+     const bool can_share=radio_menu_dictionary(false);
+-    const bool use_api=official.supported(host);
++    const bool has_api=official.supported(host);
++    const bool use_api=has_api && api15::PausePage::passes_press(host);
++    if(has_api && !use_api)log("native radio: VISE 0.9 or newer; using the radio's own pause row");
+     const bool installed=cr_install(reinterpret_cast<uintptr_t>(game),can_share,use_api);
+     const bool dictionary=cr_uses_dictionary();
+     // Three Settings widgets, plus text if needed and routing only on old hosts.
+diff --git a/src/menu_ui.cpp b/src/menu_ui.cpp
+index 0c70f59988a8f3cb7fbeb85106f21f773c345a81..ea5338d645eec1206e17db1f04d32a0ab6e08b7b 100644
+--- a/src/menu_ui.cpp
++++ b/src/menu_ui.cpp
+@@ -124,7 +124,7 @@ static std::string unit(const Field &f) {
+     const auto &k = f.key;
+     if (spotify_timing(f)) return " ms";
+     if (k=="spotify_parked_seconds" || k=="dj_spacing_seconds") return " s";
+-    if (k=="dj_local_minutes") return " min";
++    if (k=="dj_local_minutes" || k=="dj_news_minutes") return " min";
+     if (k=="dj_voice_percent") return "%";
+     if (k == "volume" || k == "game_radio_volume" || spotify_fade_level(f) || k == "spotify_door_muffle" ||
+         k == "world_share" || k == "volume_step" || k == "outside_volume" || k == "soloist_game_volume")
+@@ -309,6 +309,7 @@ static std::string shown(const Field &f, const std::string &s) {
+     }
+     if (f.kind == "choice")
+         return named_choice(f, s);
++    if (f.key=="dj_news_minutes" && valid(f,s) && std::atoi(s.c_str())==0) return "Off";
+     if (f.key=="spotify_parked_seconds" && valid(f,s)) {
+         const int sec = std::atoi(s.c_str());
+         if (sec == 0) return "Off";
+diff --git a/src/menu_vise_pause.hpp b/src/menu_vise_pause.hpp
+index 678e7adc8098e6372aafd38a3309c8efeaecae6c..e9e633ce14ba4e0c24c39c78a3a402760f24d489 100644
+--- a/src/menu_vise_pause.hpp
++++ b/src/menu_vise_pause.hpp
+@@ -10,7 +10,6 @@
+ namespace fm::pause_row::api15 {
+ #if VISE_ABI_MINOR >= 5
+ using Command = vise_pause_command_v1;
+-using Entry = vise_pause_entry_desc_v1;
+ #else
+ // ABI 1.5 additions to vise.h, not present in the stable 1.1 build SDK.
+ struct Command {
+@@ -18,6 +17,9 @@ struct Command {
+     uint64_t event_rva;
+     void *router, *event;
+ };
++#endif
++// The ABI 1.5 entry (48 bytes). ABI 1.9 added icon fields after it, and VISE 0.9 still takes this
++// prefix size, while older hosts want at least 48: so it's always sent in this form.
+ struct Entry {
+     uint32_t size, flags;
+     vise_str_view_t label;
+@@ -25,7 +27,6 @@ struct Entry {
+     int32_t (VISE_CALL *on_command)(void*, vise_handle_t, const Command*);
+     void* user;
+ };
+-#endif
+ struct Operations {
+     vise_status_t (VISE_CALL *add)(void*, const Entry*, vise_handle_t*);
+     vise_status_t (VISE_CALL *remove)(void*, vise_handle_t);
+@@ -37,6 +38,8 @@ static_assert(sizeof(Operations)==32 && sizeof(Command)==32 && sizeof(Entry)==48
+ static_assert(offsetof(Entry,user)==40 && offsetof(Command,event)==24);
+ #if VISE_ABI_MINOR >= 5
+ static_assert(offsetof(vise_host_api_v1,register_pause_entry)==offset);
++static_assert(offsetof(vise_pause_entry_desc_v1,user)==offsetof(Entry,user) &&
++              offsetof(vise_pause_entry_desc_v1,on_command)==offsetof(Entry,on_command));
+ static_assert(offsetof(vise_host_api_v1,return_to_pause_entry)==offset+24);
+ #endif
+ 
+@@ -87,6 +90,12 @@ public:
+         ops=table;
+         return true;
+     }
++    // VISE 0.9 (ABI 1.10) no longer passes the press on our row to the game. 0.9.0 never tells us about it and opens
++    // the normal Settings; 0.9.1 tells us, then swallows it, so nothing opens. The radio adds its own row there, as
++    // it does on 0.4.
++    static bool passes_press(const vise_host_api_v1* host) {
++        return host && host->abi_major==1 && host->abi_minor<10;
++    }
+     // VISE 0.5.0 can crash while loading the initial UI if a pause entry
+     // already exists. Prepare during plugin init; register once on a script tick.
+     bool defer(void (*open)(),bool (*input)(void*)) {
+diff --git a/src/menu_vise_route.hpp b/src/menu_vise_route.hpp
+index b7157af1bb0c961395a3ccac6cfe3e9e9814597b..8119ce767189e0d77e685312c4f6b686d7bad996 100644
+--- a/src/menu_vise_route.hpp
++++ b/src/menu_vise_route.hpp
+@@ -113,10 +113,39 @@ inline uintptr_t callback(const unsigned char* entry) noexcept {
+     return fn;
+ }
+ 
++// VISE 0.9 places a five byte jump to a small stub near the game, and the stub jumps to its handler. The rest of the
++// entry is still the game's own code. Accept that shape only, and only when it ends at the first instruction of a
++// function inside vise_core.dll: whatever sits there takes the game's two arguments and returns its result.
++inline bool code_page(const unsigned char* at,size_t bytes) noexcept {
++    MEMORY_BASIC_INFORMATION m{};
++    if(!VirtualQuery(at,&m,sizeof(m)) || m.State!=MEM_COMMIT || (m.Protect&PAGE_GUARD)) return false;
++    const DWORD access=m.Protect&0xff;
++    if(access!=PAGE_EXECUTE_READ && access!=PAGE_EXECUTE_READWRITE && access!=PAGE_EXECUTE_WRITECOPY) return false;
++    const auto offset=reinterpret_cast<uintptr_t>(at)-reinterpret_cast<uintptr_t>(m.BaseAddress);
++    return bytes<=m.RegionSize && offset<=m.RegionSize-bytes;
++}
++
++inline uintptr_t near_callback(HMODULE core,const unsigned char* entry) noexcept {
++    constexpr unsigned char rest[]={0x30,0x48,0x89,0xcf,0x48,0x89,0xd6,0x8b,0x49,0x1c};
++    constexpr unsigned char jump[]={0xff,0x25,0,0,0,0};
++    if(!core || !entry || entry[0]!=0xe9 || entry[5]!=0xec || std::memcmp(entry+6,rest,sizeof(rest))) return 0;
++    int32_t displacement=0;
++    std::memcpy(&displacement,entry+1,sizeof(displacement));
++    const auto stub=entry+5+displacement;
++    if(!code_page(stub,sizeof(jump)+sizeof(uintptr_t)) || std::memcmp(stub,jump,sizeof(jump))) return 0;
++    uintptr_t fn=0;
++    std::memcpy(&fn,stub+sizeof(jump),sizeof(fn));
++    if(image_region(core,fn,1)!=PAGE_EXECUTE_READ) return 0;
++    DWORD64 base=0;
++    const auto info=RtlLookupFunctionEntry(fn,&base,nullptr);
++    return info && base==reinterpret_cast<uintptr_t>(core) && base+info->BeginAddress==fn ? fn : 0;
++}
++
+ inline uintptr_t resolve(const unsigned char* entry) noexcept {
+-    const auto fn=callback(entry);
+     const auto core=GetModuleHandleW(L"vise_core.dll");
+-    if(!fn || !core || !GetProcAddress(core,"vise_core_get_status")) return 0;
+-    return verified(core,fn) ? fn : 0;
++    if(!entry || !core || !GetProcAddress(core,"vise_core_get_status")) return 0;
++    if(const auto fn=near_callback(core,entry)) return fn;
++    const auto fn=callback(entry);
++    return fn && verified(core,fn) ? fn : 0;
+ }
+ } // namespace fm::pause_row::vise_route
+diff --git a/src/overlay.cpp b/src/overlay.cpp
+index 8a1d3bc8955caba1c29a59f3daeb66f4483ce437..9033f694cb70e6ccaa4ffccda13d6711762c2d44 100644
+--- a/src/overlay.cpp
++++ b/src/overlay.cpp
+@@ -6,6 +6,8 @@
+ 
+ #include "overlay.hpp"
+ #include "radio_hud.hpp"
++#include "hud_font.hpp"
++#include "logo_off.hpp"
+ #include "menu_stock_assets.hpp"
+ 
+ #include <windows.h>
+@@ -42,6 +44,8 @@ uint64_t g_update_ms=0; // protected by g_mu
+ std::thread g_thread;
+ std::atomic<bool> g_quit{false};
+ LogFn g_log = nullptr;
++// The HUD's fonts in VISE's scripts folder: written once, before the HUD can draw.
++hud_font::Ready g_vise_fonts;
+ 
+ // ---- VISE overlay draw bridge (vise_luau.h, vise_luau_ui_bridge_v1) -----------------------
+ // With enable_overlay=true, VISE draws an ImGui overlay INTO the game's frame and hands its
+@@ -796,6 +800,34 @@ void run()
+ 
+ } // namespace
+ 
++// HUD thread only. Keep a single texture, update it when a new decoded cover is ready.
++// This uses the same VISE image surface as the radio's Now Playing overlay.
++bool phone_cover(const std::shared_ptr<const CoverImage>& img,float x,float y,float w,float h){
++    const auto* b=g_bridge.load();
++    if(!b || b->size<offsetof(UiBridge,destroy_canvas)+sizeof(void*) ||
++       !b->create_canvas || !b->update_canvas || !b->draw_canvas || !b->destroy_canvas ||
++       !img || img->w<=0 || img->h<=0 || img->w>4096 || img->h>4096 ||
++       img->rgba.size()!=size_t(img->w)*img->h*4 || w<=0 || h<=0)return false;
++    static const UiBridge* bridge=nullptr;
++    static uint32_t id=0;
++    static int width=0,height=0;
++    static std::weak_ptr<const CoverImage> uploaded;
++    if(b!=bridge){id=0;bridge=b;uploaded.reset();}
++    if(!id || width!=img->w || height!=img->h){
++        if(id)b->destroy_canvas(b->ctx,id);
++        width=img->w;height=img->h;
++        id=b->create_canvas(b->ctx,width,height);uploaded.reset();
++    }
++    if(!id)return false;
++    if(uploaded.lock()!=img){
++        if(!b->update_canvas(b->ctx,id,img->rgba.data(),img->rgba.size(),uint32_t(width)*4))return false;
++        uploaded=img;
++    }
++    const float k=(std::min)(w/width,h/height);
++    return b->draw_canvas(b->ctx,id,x+(w-k*width)*.5f,y+(h-k*height)*.5f,
++                          width*k,height*k,1.f,1.f,1.f,1.f)!=0;
++}
++
+ void* overlay_game_window()
+ {
+     HWND g = nullptr;
+@@ -808,6 +840,13 @@ void overlay_start(LogFn log)
+     if (g_thread.joinable()) return;
+     g_log = log;
+     g_quit = false;
++    try {
++        g_vise_fonts = hud_font::prepare(menu::stock_local_theme(true), vise_scripts_folder());
++    } catch (...) {
++        g_vise_fonts = {};
++    }
++    if (log) log("radio HUD: for VISE's overlay: body font %s, heading font %s, %d button pictures",
++                 g_vise_fonts.body > 0 ? "ready" : "missing", g_vise_fonts.heading > 0 ? "ready" : "missing", g_vise_fonts.pictures);
+     g_thread = std::thread(run);
+ }
+ 
+@@ -941,19 +980,19 @@ void install_size_watch()
+     DestroyWindow(w);
+ }
+ 
+-// A clean condensed font from Windows (falls back to the overlay's default font).
+-uint32_t load_ui_font(const fm::UiBridge* b, int px,const char* theme=nullptr)
++// The radio's body or heading font (px is the letter size, as in the HUD's own windows). 0 = the overlay's default font.
++uint32_t load_ui_font(const fm::UiBridge* b, int px, bool heading=false)
+ {
+     if (b->size < offsetof(fm::UiBridge, draw_text_ex) + sizeof(void*) || !b->load_font || !b->draw_text_ex) return 0;
+-    if(theme)if(const auto id=b->load_font(b->ctx,theme,float(px)))return id;
+-    const auto fallback=theme && std::string_view(theme).ends_with("heading.ttf")
+-        ? "fonts/BarlowCondensed-Bold.ttf" : "fonts/Barlow-SemiBold.ttf";
+-    if(const auto id=b->load_font(b->ctx,fallback,float(px)))return id;
+-    for (const char* f : {"C:\\Windows\\Fonts\\bahnschrift.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf"}) {
+-        if (GetFileAttributesA(f) == INVALID_FILE_ATTRIBUTES) continue;
+-        if (const uint32_t id = b->load_font(b->ctx, f, (float)px)) return id;
+-    }
+-    return 0;
++    const float ratio = heading ? fm::g_vise_fonts.heading : fm::g_vise_fonts.body;
++    if (ratio <= 0.f) return 0;
++    const std::string file = std::string(fm::hud_font::kDir) + (heading ? "heading.ttf" : "body.ttf");
++    const uint32_t id = b->load_font(b->ctx, file.c_str(), (float)px * ratio);
++    static std::atomic<bool> said[2];
++    if (fm::g_log && !said[heading].exchange(true))
++        fm::g_log("radio HUD: VISE %s the %s font (%d px letters, %.1f px line)", id ? "loaded" : "could not load",
++                  heading ? "heading" : "body", px, px * ratio);
++    return id;
+ }
+ 
+ bool bridge_draw(const fm::UiBridge* b)
+@@ -971,7 +1010,9 @@ bool bridge_draw(const fm::UiBridge* b)
+        (b->size<offsetof(fm::UiBridge,draw_text_ex)+sizeof(void*) || !b->draw_text_ex)))return false;
+     // VISE reads fonts from its scripts folder only, and only with vise-luau installed. Without them the text comes in a
+     // tiny bitmap font. Under Wine the HUD's own windows work well, so they take over.
+-    static const bool readable = !wine_made(L"ntdll.dll") || load_ui_font(b, 16);
++    static const bool readable = !wine_made(L"ntdll.dll") ||
++        (b->size >= offsetof(fm::UiBridge, draw_text_ex) + sizeof(void*) && b->load_font && b->draw_text_ex &&
++         b->load_font(b->ctx, "fonts/Barlow-SemiBold.ttf", 16.f));
+     if (!readable) {
+         static std::atomic<bool> said{false};
+         if (fm::g_log && !said.exchange(true)) fm::g_log("radio HUD: VISE can't read the HUD's fonts here; the HUD uses its own windows");
+@@ -1048,12 +1089,12 @@ bool bridge_draw(const fm::UiBridge* b)
+     if (times_px != g_font_times_px) { g_font_times_px = times_px; g_font_times = load_ui_font(b, times_px); }
+     if (ctl_px != g_font_ctl_px) {
+         g_font_ctl_px = ctl_px;
+-        g_font_ctl = load_ui_font(b,ctl_px,"radio-menu-theme/body.ttf");
+-        g_font_labels = load_ui_font(b,int(std::lround(ctl_px*1.15f)),"radio-menu-theme/heading.ttf");
+-        g_font_head = load_ui_font(b,int(std::lround(ctl_px*1.28f)),"radio-menu-theme/heading.ttf");
++        g_font_ctl = load_ui_font(b,ctl_px);
++        g_font_labels = load_ui_font(b,int(std::lround(ctl_px*1.15f)),true);
++        g_font_head = load_ui_font(b,int(std::lround(ctl_px*1.28f)),true);
+     }
+     const int np_px = std::max(14, (int)std::lround(ctl_px * 1.38f));
+-    if (np_px != g_font_np_px) { g_font_np_px = np_px; g_font_np = load_ui_font(b,np_px,"radio-menu-theme/heading.ttf"); }
++    if (np_px != g_font_np_px) { g_font_np_px = np_px; g_font_np = load_ui_font(b,np_px,true); }
+     uint32_t font = g_font_times;
+     auto text_size = [&](const std::string& t, float& w, float& h) {
+         w = 8.f * (float)t.size();
+@@ -1071,7 +1112,7 @@ bool bridge_draw(const fm::UiBridge* b)
+ 
+     auto glyph=[&](const fm::hud::Glyph& g,float left,float top,float fade){
+         if(g.image && b->size>=offsetof(fm::UiBridge,draw_image)+sizeof(void*) && b->draw_image){
+-            const auto path=std::string("radio-menu-theme/prompts/")+g.image+".png";
++            const auto path=std::string(fm::hud_font::kDir)+"prompts/"+g.image+".png";
+             if(b->draw_image(b->ctx,path.c_str(),left+g.x+(g.w-g.h)*.5f,top+g.y,g.h,g.h,1,1,1,fade))return;
+         }
+         fm::hud::keycap(g,[&](float x,float y,float w,float h,float shade,float radius){
+diff --git a/src/phone_shuffle.hpp b/src/phone_shuffle.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a85878ef4a0eab5b54c46699a11916e3ee1d09d
+--- /dev/null
++++ b/src/phone_shuffle.hpp
+@@ -0,0 +1,34 @@
++#pragma once
++#include <atomic>
++#include <cstdint>
++
++namespace fm {
++// One small snapshot and one single-slot request, shared by local and helper
++// controllers. A tap asks for the opposite of *this* confirmed observation.
++// It never toggles whatever player happens to be active at dispatch time.
++struct PhoneShuffle {
++    std::atomic<uint64_t> observed{0}, pending{0};
++    static uint32_t key(uint32_t activation,bool youtube) {
++        return (activation & 0x7fffffffu) | (youtube ? 0x80000000u : 0u);
++    }
++    static uint64_t make(uint32_t tag,uint32_t now,bool on) {
++        return (uint64_t(tag)<<32) | (now & ~1u) | uint32_t(on);
++    }
++    static uint32_t tick(uint64_t mark) {return uint32_t(mark)&~1u;}
++    static int value(uint64_t mark,uint32_t tag,uint32_t now) {
++        if(!mark || (tag&3u)!=1u || uint32_t(mark>>32)!=tag || now-tick(mark)>1100u)return -1;
++        return int(mark&1u);
++    }
++    bool request(uint32_t tag,uint32_t now,bool desired) {
++        const auto mark=observed.load();
++        if(value(mark,tag,now)!=int(!desired))return false;
++        uint64_t empty=0;
++        return pending.compare_exchange_strong(empty,mark);
++    }
++    static bool accepts(uint64_t mark,uint32_t tag,uint32_t now,uint32_t since,bool active) {
++        // Unsigned subtraction also works across the 32-bit clock wrap.
++        return value(mark,tag,now)==int(active) && now-tick(mark)<=now-since;
++    }
++    void clear(){observed=0;pending=0;}
++};
++} // namespace fm
+diff --git a/src/plugin.cpp b/src/plugin.cpp
+index 596c7942dd9b5a4a21a21e69f7bfd6a78c310bbf..79229d1a7bbfb1e72fa7bd20f97dd62d76e2ab72 100644
+--- a/src/plugin.cpp
++++ b/src/plugin.cpp
+@@ -51,9 +51,17 @@
+ 
+ #include <vise_game.hpp>
+ #include "spotify_game_signals.hpp"
++// Game bulletin integration adapted from MathGus Radio, kunaiss/GTA-6-Custom-Radio-Station#80 (a35d247).
+ #include "windows_dj.hpp"
+ #include "radio_web.hpp"
++#include "vice_phone.hpp"
++#include "vice_handset.hpp"
++#include "vice_news.hpp"
+ #include "radio_region.hpp"
++namespace fm {
++enum NewsState : uint32_t { kNewsIdle, kNewsSearching, kNewsOnAir, kNewsDone, kNewsNone };
++inline std::atomic<uint32_t> g_news_wish{0}, g_news_state{kNewsIdle};
++}
+ #include "spotify_route.hpp"
+ #include "parked_volume.hpp"
+ 
+@@ -221,7 +229,7 @@ struct Config {
+     int spotify_parked_seconds = 0;
+     bool dj_song_names=true, dj_enabled=true, dj_local_updates=true, dj_youtube_web=true;
+     int dj_voice=1, dj_voice_percent=70, dj_spacing_seconds=30;
+-    int dj_local_minutes=3;
++    int dj_local_minutes=3, dj_news_minutes=0;
+     int spotify_door_muffle = 35;
+     bool play_outside = true;                         // keep playing from the car after getting out
+     float outside_range = 35.0f;                      // metres until it fades out
+@@ -495,7 +503,7 @@ const char kDefaultIni[] =
+     "; Parked time after exit, in seconds. 0 disables the timer. 60 is one minute.\n"
+     "spotify_parked_seconds=0\n"
+     "dj_song_names=1\ndj_enabled=1\ndj_voice=1\ndj_voice_percent=70\ndj_spacing_seconds=30\n"
+-    "dj_local_updates=1\ndj_local_minutes=3\ndj_youtube_web=1\n"
++    "dj_local_updates=1\ndj_local_minutes=3\ndj_news_minutes=0\ndj_youtube_web=1\n"
+     "spotify_door_muffle=35\n"
+     "play_outside_car=1\n"
+     "outside_range=35\n"
+@@ -881,6 +889,7 @@ Config parse_config(const std::string& text)
+         else if (k == "DJ_VOICE_PERCENT") c.dj_voice_percent=std::clamp(atoi(v.c_str()),0,100);
+         else if (k == "DJ_SPACING_SECONDS") c.dj_spacing_seconds=std::clamp(atoi(v.c_str()),10,600);
+         else if (k == "DJ_LOCAL_MINUTES") c.dj_local_minutes=std::clamp(atoi(v.c_str()),1,30);
++        else if (k == "DJ_NEWS_MINUTES") c.dj_news_minutes=std::clamp(atoi(v.c_str()),0,120);
+         else if (k == "SPOTIFY_PARKED_SECONDS") c.spotify_parked_seconds = bounded_setting("spotify_parked_seconds", v, c.spotify_parked_seconds);
+         else if (k == "SPOTIFY_DOOR_MUFFLE") c.spotify_door_muffle = std::clamp(atoi(v.c_str()), 0, 80);
+         else if (k == "SPOTIFY_KEEP_PAUSE") c.spotify_keep_pause = atoi(v.c_str()) != 0;
+@@ -2050,6 +2059,8 @@ constexpr uint32_t kRadioOffHash = 0x077E9145u;   // joaat("OFF"), per VISE RE d
+ bool same(const vise::NativeHandle& a, const vise::NativeHandle& b) { return a.lo == b.lo && a.hi == b.hi; }
+ 
+ bool dj_enabled = false;
++int news_source = -1;
++bool after_news = false;
+ fm::dj::Schedule dj_schedule;
+ fm::dj::LocalDesk local_desk;
+ void start_dj() {
+@@ -2083,32 +2094,133 @@ void sample_desk(const vise::game::NativeInvoker& inv,vise::NativeHandle ped,vis
+     if(auto speed=inv.try_call<float>(N::ENTITY::GET_ENTITY_SPEED,veh))o.fast=*speed>44.f && *speed<110.f;
+     local_desk.observe(o);
+ }
+-void run_segment(const fm::NowPlaying& np,const char* player) {
++void run_segment(const fm::NowPlaying& np,const char* player,bool after) {
+     using namespace fm::dj;
+     static unsigned rotation=0;
+     const int v=host.voice(g_cfg.dj_voice);
+     const unsigned slot=rotation++%8;
+     int id=0;
+-    if(g_cfg.dj_local_updates){
++    if(!after && g_cfg.dj_local_updates){
+         const int report=local_desk.report(g_cfg.dj_local_minutes);
+         if(report)id=1000+report;
+         else if(slot%2==0 || local_desk.current.stars>0 || local_desk.just_cleared)
+             id=v ? local_desk.studio_joke() : local_desk.joke();
+     }
+-    if(!id && (slot==1 || slot==6) && g_cfg.dj_song_names &&
++    if(!after && !id && (slot==1 || slot==6) && g_cfg.dj_song_names &&
+         host.intro(widen(np.title),widen(np.artist))){
+         logf("vice-air: %s requested a spoken song ID",player);return;
+     }
+-    if(!id && (slot==3 || slot==7))return;
+-    if(!id && v && slot==4){
++    if(!after && !id && (slot==3 || slot==7))return;
++    if(!after && !id && v && slot==4){
+         const float impact=music_energy.load();
+         if(impact>.23f)id=53;
+         else if(impact>.002f && impact<.068f)id=56;
+     }
+-    const int line=host.speak(v,id,true);
++    const int line=host.speak(after,v,id,true);
+     if(line)logf("vice-air: %s %s %d, voice %d",player,line>=1001?"local report":"host",line>=1001?line-1000:line,v);
+ }
+ 
++// ---- the game's own news on Custom ----
++// The game mixes news bulletins into what its stations play between songs. Custom is set to songs only, so it never gets
++// one. When the Windows host asks, on a track change, songs-only is lifted and Custom's schedule
++// is run through quickly, with the car's radio silent, until a bulletin comes up. Its recording isn't in the catalog, so
++// game_audio leaves its sound as it is.
++constexpr uint32_t kKnownItems[] = {   // sorted: the adverts and talk of 40 to 120 s, which are not news
++    0u // The public patch has no game-derived broadcast or advertising index.
++};
++constexpr float kNewsMin = 40.f, kNewsMax = 120.f, kSongMin = 100.f;   // seconds
++constexpr float kItemMax = 7200.f;   // the long show (long_show) has 83 minutes to skip
++
++// True while it has Custom's schedule in hand (the caller must leave songs-only alone).
++bool news_tick(const vise::game::NativeInvoker& inv, double dt)
++{
++    static uint32_t s_item = 0, s_last = 0;
++    static viceair::NewsRotation rotation;
++    static double s_time = 0.0, s_wait = 0.0, s_heard = 0.0, s_unheard = 0.0;
++    static int s_skips = 0;
++    const uint32_t state = fm::g_news_state.load();
++    const bool wish = fm::g_news_wish.load() != 0;
++    const auto songs_only = [&](bool on) { inv.call<void>(N::AUDIO::_SET_RADIO_STATION_MUSIC_ONLY, fm::kCustomHash, on); };
++    const auto item = [&] { return inv.call<uint32_t>(N::AUDIO::GET_CURRENT_TRACK_SOUND_NAME, fm::kCustomHash); };
++    const auto length = [&] { return inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_DURATION, fm::kCustomHash); };
++    const auto skip = [&] {
++        const float left = inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_TIME_REMAINING, fm::kCustomHash);
++        if (left > 0.f && left < kItemMax) {
++            if (left > 600.f) logf("news: passing over the long show, %.0f s left", left);
++            inv.call<bool>(N::AUDIO::_SKIP_RADIO_STATION_FORWARD, fm::kCustomHash, left + 0.2f);
++            fm::game_audio_song_sent();
++        }
++        s_wait = 0.12;
++        s_heard = s_unheard = 0.0;
++        ++s_skips;
++    };
++    const auto finish = [&](uint32_t result, const char* what) {
++        logf("news: %s (%d items passed, %.1f s)", what, s_skips, s_time);
++        songs_only(true);
++        s_skips = 0;
++        s_time = s_heard = s_unheard = 0.0;      // s_wait goes on: the last jump may not have landed yet
++        fm::g_news_state = result;
++    };
++    s_time += dt;
++    s_wait -= dt;
++    // So quickly, one item may be recognized when the next is already on its way: none of them is heard until this is over.
++    if (state != fm::kNewsIdle && state != fm::kNewsOnAir) fm::game_audio_song_sent();
++    switch (state) {
++    case fm::kNewsIdle:
++        if (!wish) return false;
++        s_time = s_wait = 0.0;
++        s_skips = 0;
++        s_last = item();
++        if (!g_custom_live) { finish(fm::kNewsNone, "Custom isn't on in your car"); return true; }
++        songs_only(false);
++        fm::g_news_state = fm::kNewsSearching;
++        return true;
++    case fm::kNewsSearching: {
++        if (!wish || !g_custom_live) { finish(fm::kNewsNone, "search dropped"); return true; }
++        const uint32_t h = item();
++        if (h && h != s_last) {
++            s_last = h;
++            s_wait = 0.0;
++            const float len = length();
++            if (len >= kNewsMin && len <= kNewsMax && !std::binary_search(std::begin(kKnownItems), std::end(kKnownItems), h) && rotation.take(h,GetTickCount64())) {
++                logf("news: bulletin %08x, %.1f s, after %d items and %.1f s", h, len, s_skips, s_time);
++                s_item = h;
++                s_time = 0.0;
++                songs_only(true);      // what follows it: a song
++                fm::g_news_state = fm::kNewsOnAir;
++                fm::game_audio_let_through();
++                return true;
++            }
++        }
++        if (s_time > 1.5 || s_skips >= 12) finish(fm::kNewsNone, "none came up");
++        else if (s_wait <= 0.0) skip();
++        return true;
++    }
++    case fm::kNewsOnAir: {
++        const uint32_t h = item();
++        if (!wish || !g_custom_live || s_time > kNewsMax + 3.0) finish(fm::kNewsNone, "broadcast interrupted");
++        else if (h && h != s_item) finish(fm::kNewsDone, "the bulletin is over");
++        return true;
++    }
++    default:   // done, or none: get Custom to a song, then wait until the host takes its wish back
++        // The length the game gives can still be the last item's, and a line of the station's DJ, which is silenced, would
++        // leave your music unheard until it ends. So it is only over when a song really plays your music.
++        if (g_custom_live && s_time < 4.0 && s_heard < 0.2 && s_skips < 16) {
++            if (s_wait > 0.0) return true;
++            const bool song = length() >= kSongMin;
++            if (song && fm::game_audio_custom_heard(60)) s_heard += dt;
++            else { s_heard = 0.0; s_unheard += dt; }
++            if (!song || s_unheard > 0.7) skip();
++            return true;
++        }
++        if (!wish) {
++            logf("news: back to the songs after %.1f s", s_time);
++            fm::g_news_state = fm::kNewsIdle;
++        }
++        return true;
++    }
++}
++
+ // Custom plays your music in place of a hidden song of the game's. When that song ends, the game leaves 0.3 to 0.8 s
+ // without any sound before the next one: a hole in the middle of your music. So it never ends: it is taken back, which
+ // costs about 0.1 s, in a moment when your music is quiet (between two of your songs, most of the time).
+@@ -2447,6 +2559,8 @@ void start_logo_hook()
+     fm::custom_logo_start(&logf, g_logo_file);
+ }
+ 
++#include "vice_phone.inc"
++
+ void VISE_CALL on_tick(void*, double dt)
+ {
+     flush_log_to_host();
+@@ -2543,9 +2657,11 @@ void VISE_CALL on_tick(void*, double dt)
+     const bool native = service_pause_menu(g_game_paused, focused);
+     // Still sample edges while paused so closing Settings cannot replay them.
+     static PlaybackGate playback_gate;
+-    const bool input=playback_gate.sample(playback_input_allowed(focused,g_game_paused,native),g_pad_now);
++    const bool phone_open=service_music_phone(focused,!g_game_paused && !native && !g_menu.visible() && ped.valid(),in_vehicle,GetTickCount64());
++    const bool input=playback_gate.sample(!phone_open && playback_input_allowed(focused,g_game_paused,native),g_pad_now);
+     const unsigned transport=(!g_game_paused && !g_menu.visible() && focused) ? g_menu_transport.exchange(0u) : 0;
+     if(fm::radio_web::prefer.exchange(g_cfg.dj_youtube_web)!=g_cfg.dj_youtube_web){
++        phone_changing_until=GetTickCount64()+1550;
+         if(g_spotify_station>=0 && g_cfg.spotify){
+             g_engine.select_station(g_spotify_station);
+             g_engine.request_media();
+@@ -2744,7 +2860,7 @@ void VISE_CALL on_tick(void*, double dt)
+         last_power_mode = int(g_cfg.spotify_follow_game_radio);
+         logf("custom-radio: follow car radio power %s", last_power_mode ? "ON" : "OFF (parked fade)");
+     }
+-    g_engine.set_spotify_follow_power(g_cfg.wheel_mode && g_cfg.spotify_follow_game_radio);
++    // Decide once the nearby speaker state is known.
+     previous_car = veh;
+     const auto prior_station = g_last_station_hash;
+     const bool radio_was_off = g_radio_on_last == 0;
+@@ -2753,12 +2869,26 @@ void VISE_CALL on_tick(void*, double dt)
+     bool selected = false;
+     if (g_cfg.wheel_mode) {
+         if (in_vehicle) {
+-            const uint32_t h = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
++            uint32_t h = inv.call<uint32_t>(N::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
+             if (h != g_last_station_hash) {
+                 logf("custom-radio: game radio station %08X%s (wheel current=clone: %d)", h,
+                      h == fm::kCustomHash ? " = Custom" : "", fm::wheel_custom_is_current() ? 1 : 0);
+                 g_last_station_hash = h;
+             }
++            // Getting back in, the game reads "no station" for a moment before Custom again. Taken as a switch,
++            // it stopped Custom and paused Spotify, which then stayed paused. A blank of under 0.75 s after
++            // Custom is still Custom.
++            {
++                static vise::NativeHandle s_tuned_car{};
++                static uint32_t s_tuned = 0;
++                static double s_blank = 0.0;
++                if (h != 0) { s_tuned_car = veh; s_tuned = h; s_blank = 0.0; }
++                else {
++                    s_blank += dt;
++                    if (s_tuned == fm::kCustomHash && s_blank < 0.75 && veh.valid() && same(veh, s_tuned_car))
++                        h = fm::kCustomHash;
++                }
++            }
+             // The car radio can be switched off with Custom still the tuned station: don't play then.
+             const bool on = inv.call<bool>(N::AUDIO::_GET_ENTITY_RADIO_IS_ON, veh);
+             if ((int)on != g_radio_on_last) {
+@@ -3397,10 +3527,10 @@ void VISE_CALL on_tick(void*, double dt)
+         for (size_t i = 0; i < n; ++i) lens[i] = inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_DURATION, fm::game_audio_station_hash(i));
+         fm::game_audio_set_lengths(inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_DURATION, fm::kCustomHash), lens, n);
+         fm::game_audio_set_custom_left(inv.call<float>(N::AUDIO::_GET_CURRENT_TRACK_TIME_REMAINING, fm::kCustomHash));
+-        g_engine.set_game_feed(true);
+-        if (!g_cfg.long_show && !fm::dj::host.busy()) hold_hidden_song(inv, dt);   // the long show (PR #82) rarely ends: nothing to take back
++        // The explicit portable player can bypass the Custom decoder below.
++        if (!g_cfg.long_show && fm::g_news_state.load()==fm::kNewsIdle && !fm::dj::host.busy()) hold_hidden_song(inv, dt);   // the long show (PR #82) rarely ends: nothing to take back
+         // Custom: songs only, no DJ or ads (the copied station has its own). Repeated in case the game resets it.
+-        if ((g_music_only_timer -= dt) <= 0.0) {
++        if (fm::g_news_state.load()==fm::kNewsIdle && (g_music_only_timer -= dt) <= 0.0) {
+             g_music_only_timer = 5.0;
+             inv.call<void>(N::AUDIO::_SET_RADIO_STATION_MUSIC_ONLY, fm::kCustomHash, true);
+             static bool s_logged = false;
+@@ -3464,7 +3594,19 @@ void VISE_CALL on_tick(void*, double dt)
+         logf("custom-radio: phone call %s", calls.connected ?
+             (enhanced ? "connected (car level)" : "connected (Custom pause)") : "ended");
+     const bool running = calls.running(g_user_paused, g_game_paused, focused, g_cfg.pause_unfocused);
+-    const bool active = ((selected && in_vehicle) || outside || heard) && running;
++    // Explicit on-foot playback works without the game's headphone item. The
++    // physical radio and headphones take priority. Use just one output path.
++    if(in_vehicle || playing_station!=g_spotify_station || !ped.valid())phone_portable=false;
++    const bool portable=phone_portable && !in_vehicle && !outside && !heard && !left_car &&
++                        !g_custom_speaker_near && playing_station>=0 && playing_station==g_spotify_station;
++    static bool last_portable=false;
++    if(last_portable!=portable){
++        logf("vice-phone: portable audio %s",portable?"on":"off");last_portable=portable;
++    }
++    g_engine.set_spotify_follow_power(!portable && g_cfg.wheel_mode && g_cfg.spotify_follow_game_radio);
++    g_engine.set_game_feed(g_game_sound && !portable);
++    if(portable){g_engine.set_gain(1.f);g_engine.set_spatial({});}
++    const bool active = ((selected && in_vehicle) || outside || heard || portable) && running;
+     // The stock station can power on late. Preserve the slider for manual switches.
+     const bool block_stock = fm::RadioPriority::block_stock(
+         g_cfg.mute_game_radio && g_cfg.wheel_mode && direct_output,
+@@ -3529,8 +3671,8 @@ void VISE_CALL on_tick(void*, double dt)
+                           (!in_vehicle && finished_car.valid() && !outside ? 0.f : exterior);
+     g_engine.set_spotify_speaker(speaker, enhanced && selected && in_vehicle && !fadingExit,
+                                  cabin_trim * speech_gain);
+-    g_engine.set_spotify_direct(route.force_direct());
+-    g_engine.set_clock_running(running);
++    g_engine.set_spotify_direct(!portable && route.force_direct());
++    g_engine.set_clock_running(running && fm::g_news_state.load()==fm::kNewsIdle);
+     // Custom tuned near you (your car, or a speaker), whether playing or paused.
+     // (A speaker or car radio on Custom within 40 m counts too, before its song is recognized.)
+     g_custom_here = (selected && in_vehicle) || outside || left_car || heard || (g_game_sound && g_custom_speaker_near);
+@@ -3558,18 +3700,26 @@ void VISE_CALL on_tick(void*, double dt)
+         (k_pause && custom_selected_prev && !g_user_paused))));
+     // Keep a native session quiet over a menu pause. The media helper can
+     // return it to the desktop on a real departure or an explicit user pause.
+-    g_engine.set_spotify_native_selected(audible_route == fm::SpotifyRoute::native &&
++    g_engine.set_spotify_native_selected(!portable && audible_route == fm::SpotifyRoute::native &&
+         !g_user_paused && (focused || !g_cfg.pause_unfocused));
+     // Own only the powered Custom stream in the player's vehicle. Never mix into a browser
+     // session, the desktop audio endpoint, another station, or the Direct parked fallback.
++    bool news_mute = false, hold_player = false;
+     const bool enabled_now = dj_enabled && g_game_sound && g_cfg.dj_enabled && g_cfg.dj_voice_percent>0;
+-    const int line_spacing=g_cfg.dj_spacing_seconds;
++    const int news_minutes=g_cfg.dj_news_minutes, line_spacing=g_cfg.dj_spacing_seconds;
+     static bool previous_enabled=false;
+     static int last_voice_percent=-1;
+     if(last_voice_percent!=g_cfg.dj_voice_percent) {
+         fm::dj::host.set_level(g_cfg.dj_voice_percent);
+         last_voice_percent=g_cfg.dj_voice_percent;
+     }
++    if(!enabled_now || !news_minutes) {
++        if(fm::g_news_state.load()!=fm::kNewsIdle || fm::g_news_wish.load()){
++            if(g_game_sound)inv.call<void>(N::AUDIO::_SET_RADIO_STATION_MUSIC_ONLY,fm::kCustomHash,true);
++            fm::g_news_state=fm::kNewsIdle; fm::g_news_wish=0;after_news=false;
++            dj_schedule.reaction=false; g_music_only_timer=0.;
++        }
++    }
+     if(!enabled_now && previous_enabled){
+         fm::dj::host.silence();
+         dj_schedule={};local_desk.reset();
+@@ -3584,30 +3734,61 @@ void VISE_CALL on_tick(void*, double dt)
+         const bool talk_free = !dialogue.low() && !calls.connected;
+         if(g_cfg.dj_local_updates && eligible) sample_desk(inv,ped,veh,me,dt);
+         else if(!on_car || !g_cfg.dj_local_updates) local_desk.lose_contact();
+-        if (!on_car || g_user_paused) {
+-            dj_schedule.leave();
+-            host.silence();
+-        } else if (eligible) {
+-            static unsigned seen = 0;
+-            static int last_source = -1;
+-            static std::string id;
+-            const unsigned seq = g_engine.now_playing_seq();
+-            if (seen!=seq || last_source!=playing_station) {
+-                if (last_source!=playing_station) host.silence();
+-                last_source=playing_station;
+-                seen=seq;
+-                const auto np=g_engine.now_playing();
+-                id=np.title.empty() ? std::string{} : np.artist+"\n"+np.title;
++        const auto before = fm::g_news_state.load();
++        if (before==fm::kNewsIdle) {
++            if (!on_car || g_user_paused) {
++                dj_schedule.leave();
++                host.silence();
++            } else if (eligible) {
++                static unsigned seen = 0;
++                static int last_source = -1;
++                static std::string id;
++                const unsigned seq = g_engine.now_playing_seq();
++                if (seen!=seq || last_source!=playing_station) {
++                    if (last_source!=playing_station) host.silence();
++                    last_source=playing_station;
++                    seen=seq;
++                    const auto np=g_engine.now_playing();
++                    id=np.title.empty() ? std::string{} : np.artist+"\n"+np.title;
++                }
++                if (!talk_free) host.silence();
++                const bool safe = talk_free && !host.busy() && fm::game_audio_custom_heard(600);
++                const auto event=dj_schedule.tick(playing_station,id,dt,safe,news_minutes,line_spacing);
++                if (event==fm::dj::Break::bulletin) {
++                    news_source=playing_station;
++                    fm::g_news_wish=1;
++                    logf("windows-dj: looking for a bulletin on %s",car_label);
++                } else if (event!=fm::dj::Break::none) {
++                    run_segment(g_engine.now_playing(),car_label,event==fm::dj::Break::reaction);
++                }
+             }
+-            if (!talk_free) host.silence();
+-            const bool safe = talk_free && !host.busy() && fm::game_audio_custom_heard(600);
+-            const auto event=dj_schedule.tick(playing_station,id,dt,safe,line_spacing);
+-            if (event==fm::dj::Break::line) {
+-                run_segment(g_engine.now_playing(),car_label);
++        }
++        if (before!=fm::kNewsIdle || fm::g_news_wish.load()) {
++            const bool abandon = !on_car || news_source!=playing_station || g_user_paused || !talk_free;
++            if (abandon) {
++                inv.call<void>(N::AUDIO::_SET_RADIO_STATION_MUSIC_ONLY,fm::kCustomHash,true);
++                fm::g_news_wish=0; fm::g_news_state=fm::kNewsIdle;
++                dj_schedule.leave();
++                after_news=false;
++                g_music_only_timer=0.;
++                logf("windows-dj: cancelled bulletin, restored songs");
++            } else {
++                if (!g_game_paused) news_tick(inv,std::clamp(dt,0.,0.25));
++                const auto state=fm::g_news_state.load();
++                if (state==fm::kNewsNone || state==fm::kNewsDone) {
++                    after_news=state==fm::kNewsDone;
++                    fm::g_news_wish=0;
++                }
++                if (state==fm::kNewsIdle) {
++                    dj_schedule.reaction=after_news;
++                    after_news=false;
++                }
++                hold_player=state==fm::kNewsSearching || state==fm::kNewsOnAir;
++                news_mute=state!=fm::kNewsIdle && state!=fm::kNewsOnAir;
+             }
+         }
+     }
+-    const bool play_now = active;
++    const bool play_now = active && !hold_player;
+     if (play_now != g_active) {
+         g_active = play_now;
+         logf("custom-radio: music %s (car %d, left car %d, speaker %d, paused %d)", play_now ? "runs" : "stops",
+@@ -3617,12 +3798,14 @@ void VISE_CALL on_tick(void*, double dt)
+                  g_game_paused ? "game menu" : !focused && g_cfg.pause_unfocused ? "window focus" : "call");
+         g_engine.set_playing(play_now);
+     }
++    refresh_music_phone(in_vehicle,portable,now);
++    phone_glass.tick(phone_ui,inv,ped,GetTickCount64(),[](const char* fmt,auto... args){logf(fmt,args...);});
+     // Publish the tick only once the new play/pause state is visible.
+     g_engine.heartbeat();
+ 
+     // Keep the car's own radio silent while Custom plays (hotkey mode).
+     const auto muteCar = in_vehicle ? veh : g_custom_veh;
+-    const bool want_mute = (direct_output && !g_cfg.radio_off_mode && g_cfg.mute_game_radio &&
++    const bool want_mute = news_mute || (direct_output && !g_cfg.radio_off_mode && g_cfg.mute_game_radio &&
+         ((selected && in_vehicle) || (virtualCar && src_kind == 1)));
+     if (g_muted_veh.valid() && (!want_mute || !same(g_muted_veh, muteCar))) {
+         if (inv.call<bool>(N::ENTITY::DOES_ENTITY_EXIST, g_muted_veh))
+@@ -4057,6 +4240,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+         }
+     }
+ 
++    logf("vice-phone: Phone P4 public, handset service %s",phone_ui.bind(api.get())?"registered":"unavailable");
+     fm::overlay_bind_vise_hud(api.get());   // VISE 0.5+: the HUD draws in VISE's overlay, not in windows
+     fm::overlay_set_frame_hook(&pause_menu_frame);   // the settings page while no script ticks come (#70)
+     if (api.register_tick(&on_tick, nullptr, &g_tick) == VISE_OK) {
+@@ -4080,6 +4264,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
+     { std::lock_guard<std::recursive_mutex> wait(g_pause_menu_mu); }   // a frame that was serving the page is done
+     fm::overlay_unbind_vise_hud();
+     if (g_tick_registered) g_host.unregister_tick(g_tick);
++    phone_glass.shutdown(phone_ui);phone_ui.stop();phone_portable=false;
+     fm::radio_volume_set(1.0f);
+     g_game_vol_applied = -1;
+     g_tick_registered = false;
+diff --git a/src/radio_web.hpp b/src/radio_web.hpp
+index 044b04962e44305ed58096c26b940309d63f0c1f..b72685f2af36d2d34c6b468bc41e7aa92d246493 100644
+--- a/src/radio_web.hpp
++++ b/src/radio_web.hpp
+@@ -13,6 +13,7 @@ namespace fm::radio_web {
+ struct Binding { DWORD pid; std::uint64_t created; };
+ inline std::atomic<Binding> bound{Binding{}};
+ inline std::atomic<bool> prefer{false};
++inline std::atomic<uint64_t> phone_scan_until{0},phone_sessions{0};
+ inline bool same_binding(Binding a,Binding b) {return a.pid==b.pid && a.created==b.created;}
+ inline constexpr auto session_id=L"Chrome.music.youtube.com_/.MusicProfile.Default";
+ inline bool enabled() {return bound.load().pid!=0;}
+diff --git a/src/spotify.cpp b/src/spotify.cpp
+index eea80be25fcf7c0f024eb5aa464eb03a85796bca..d414eb34ae8d2ec0264f1285fdf6f5ab0ad6df3d 100644
+--- a/src/spotify.cpp
++++ b/src/spotify.cpp
+@@ -1,5 +1,6 @@
+ // spotify.cpp  --  Spotify through Windows' media controls (SMTC) and the per-app volume mixer.
+ #include "spotify.hpp"
++#include "phone_shuffle.hpp"
+ #include "mixer_session.hpp"
+ #include <map>
+ #include <wrl/client.h>
+@@ -75,6 +76,83 @@ std::wstring lower(std::wstring s)
+     return s;
+ }
+ 
++PhoneShuffle g_phone_shuffle;
++
++uint32_t shuffle_key(){
++    return PhoneShuffle::key(g_selection.current(),radio_web::enabled());
++}
++
++// Owned solely by run(). Never marshal a media object to the UI thread.
++struct PlayerShuffle {
++    GlobalSystemMediaTransportControlsSession selected{nullptr};
++    radio_web::Binding binding{};
++    uint32_t key=0, since=0;
++    ULONGLONG due=0;
++    void reset(){
++        selected=nullptr;
++        g_phone_shuffle.clear();
++        due=0;
++    }
++    void poll(GlobalSystemMediaTransportControlsSessionManager const& mgr,
++              GlobalSystemMediaTransportControlsSession const& s,
++              GlobalSystemMediaTransportControlsSessionPlaybackInfo const& pb,
++              const std::wstring& id, uint32_t activation) noexcept {
++        const auto now=GetTickCount64();
++        if((activation&3u)!=1u || now>=radio_web::phone_scan_until.load()){
++            if(selected || g_phone_shuffle.pending.load())reset();
++            return;
++        }
++        if(now<due && !g_phone_shuffle.pending.load())return;
++        due=now+300;
++        const auto request=g_phone_shuffle.pending.exchange(0);
++        try{
++            const bool web=radio_web::session(id);
++            const auto bound=radio_web::bound.load();
++            const auto tag=PhoneShuffle::key(activation,web);
++            // Ordinary browser tabs and arbitrary apps with "spotify" in the name
++            // do not represent the player's selected native Spotify session.
++            const auto name=lower(id);
++            const bool desktop=name==L"spotify.exe" || name==L"spotify" || name.find(L"spotifyab.spotifymusic_")==0;
++            const auto controls=pb.Controls();
++            const auto state=pb.IsShuffleActive();
++            if((web ? !radio_web::valid(bound) : !desktop) || tag!=shuffle_key() ||
++               !state || !controls || !controls.IsShuffleEnabled()){
++                selected=nullptr;g_phone_shuffle.observed=0;return;
++            }
++            // Check live identity and reject duplicate sessions. Pick() can return
++            // a cached session while paused, or the first of several app windows.
++            bool matched=false;
++            const auto sessions=mgr.GetSessions();
++            if(!sessions){reset();return;}
++            for(const auto& candidate:sessions){
++                if(!candidate)continue;
++                const auto other=lower(std::wstring(candidate.SourceAppUserModelId()));
++                if(other!=name)continue;
++                if(matched || candidate!=s){reset();return;}
++                matched=true;
++            }
++            if(!matched){reset();return;}
++            const bool on=state.Value();
++            const bool same=selected && selected==s && key==tag && radio_web::same_binding(binding,bound);
++            if(!same){
++                selected=s;key=tag;binding=bound;since=uint32_t(now)&~1u;
++            }
++            if(same && PhoneShuffle::accepts(request,tag,GetTickCount(),since,on) &&
++               !g_quit && activation==g_selection.current() && tag==shuffle_key() &&
++               radio_web::same_binding(binding,radio_web::bound.load()) &&
++               GetTickCount64()<radio_web::phone_scan_until.load()){
++                g_phone_shuffle.observed=0;
++                const auto op=s.TryChangeShuffleActiveAsync(!on);
++                if(!op || !op.get()) L("vice-phone: player declined shuffle");
++                else L("vice-phone: shuffle requested, awaiting player state");
++                due=0;
++                return; // only a later player report may update the UI
++            }
++            g_phone_shuffle.observed=PhoneShuffle::make(tag,uint32_t(now),on);
++        }catch(...){reset();}
++    }
++};
++
+ // Spotify, or Spotifast (a lighter Spotify app: spotifast.exe, issue #65); "spotify" is not in "spotifast".
+ bool is_spotify_app(const std::wstring& aumid)
+ {
+@@ -444,6 +522,7 @@ void run()
+     bool unmute_next = false;     // unmute it with the next volume change
+     ULONGLONG next_poll = 0;
+     AppleWindowController apple;
++    PlayerShuffle phoneShuffle;
+     MixerSessions mixer;
+     SpotifyMixerPause pause;
+     std::uint64_t mixer_deadline = 0;
+@@ -463,12 +542,28 @@ void run()
+         }
+     };
+     double seek_pos = 0;                 // Apple Music: where the last scrub sent it
+-    ULONGLONG seek_tick = 0, seek_hold_until = 0;
++    ULONGLONG seek_tick = 0, seek_hold_until = 0, phone_scan_due=0;
+ 
+     while (!g_quit) {
+         Sleep(GetTickCount64() < fast_scan_until ? 15 : 50);
+         apple_music_tick();
+         mixer.restore_due(GetTickCount64());
++        // A phone switch must have a real, warm target. Do the session enumeration
++        // here, off the game thread, only while the phone is asking about players.
++        const auto check_now=GetTickCount64();
++        if(check_now<radio_web::phone_scan_until.load() && check_now>=phone_scan_due){
++            phone_scan_due=check_now+800;
++            uint64_t mask=0;
++            try{
++                for(const auto& candidate:mgr.GetSessions()){
++                    const std::wstring id{candidate.SourceAppUserModelId()};
++                    const auto name=lower(id);
++                    if(radio_web::session(id))mask|=2;
++                    else if(name==L"spotify.exe" || name==L"spotify" || name.find(L"spotifyab.spotifymusic_")==0)mask|=1;
++                }
++            }catch(...){mask=0;}
++            radio_web::phone_sessions.store((check_now<<2)|mask);
++        }
+         const auto activation = g_selection.current();
+         const auto request = g_playback.load();
+         const int target = SpotifySelection::target(activation);
+@@ -476,6 +571,7 @@ void run()
+         const bool launch = SpotifySelection::launch(activation);
+         // Leaving a player (other source, other app, or none): pause it and give it its volume back.
+         if (activation != cur_activation) {
++            phoneShuffle.reset();
+             cur_activation = activation;
+             if(cur){
+                 try { cur.TryPauseAsync().get(); } catch (...) {}
+@@ -542,6 +638,7 @@ void run()
+         try { s = request.playing ? pick(mgr, target, player) : cur; } catch (...) {}
+ 
+         if (!s) {
++            phoneShuffle.reset();
+             if (cur) {
+                 mixer.release_later();
+                 cur=nullptr;
+@@ -660,7 +757,8 @@ void run()
+                 // A session that is going away (track change, player closing) can hand back null objects with
+                 // S_OK. Calling into one is an access violation, which catch (...) doesn't stop: skip this round.
+                 const auto pb_now = s.GetPlaybackInfo();
+-                if (!pb_now) continue;
++                if (!pb_now) {phoneShuffle.reset();continue;}
++                phoneShuffle.poll(mgr,s,pb_now,aumid,activation);
+                 const bool is_playing =
+                     pb_now.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+                 const bool starting = want && last_play != 1 && (!you_paused || last_play == -1);
+@@ -806,6 +904,7 @@ void run()
+ // Shared memory: the game writes the wishes and commands, the helper writes the player state.
+ struct Shared {
+     radio_web::Binding web;
++    alignas(8) volatile LONG64 phone_until,phone_status;
+     volatile LONG activation, seek_ms, shutdown;
+     alignas(8) volatile LONG64 playback;
+     volatile LONG cmd_w, cmd_r;
+@@ -820,6 +919,7 @@ struct Shared {
+     volatile ULONGLONG helper_ms;     // helper heartbeat
+     LONG target;                      // which app the state belongs to
+     LONG repeat;                      // the player repeats the song (issue #57)
++    alignas(8) volatile LONG64 phone_shuffle,phone_shuffle_request;
+ };
+ Shared* g_shm = nullptr;
+ HANDLE g_map = nullptr;
+@@ -868,6 +968,11 @@ bool start_helper()
+     // or game thread can dereference a partially initialized or already unmapped bridge.
+     while (!g_quit && WaitForSingleObject(pi.hProcess, 30) == WAIT_TIMEOUT) {
+         InterlockedExchange64(&g_shm->playback, g_playback.load().packed());
++        InterlockedExchange64(&g_shm->phone_until,radio_web::phone_scan_until.load());
++        g_phone_shuffle.observed=uint64_t(InterlockedCompareExchange64(&g_shm->phone_shuffle,0,0));
++        if(const auto req=g_phone_shuffle.pending.exchange(0))
++            InterlockedCompareExchange64(&g_shm->phone_shuffle_request,LONG64(req),0);
++        radio_web::phone_sessions.store(InterlockedCompareExchange64(&g_shm->phone_status,0,0));
+         InterlockedExchange(&g_shm->activation, static_cast<LONG>((g_selection.current() & 0x7fffffffu) | (radio_web::enabled()?0x80000000u:0u)));
+         if (int ms = g_seek_ms.exchange(0)) InterlockedExchangeAdd(&g_shm->seek_ms, ms);
+         {
+@@ -1021,6 +1126,7 @@ void spotify_start(LogFn log, const SpotifyConfig& cfg)
+                 std::lock_guard<std::mutex> state(g_mu);
+                 g_state = {};
+                 g_cmds.clear();
++                g_phone_shuffle.clear();
+                 g_seek_ms = 0;
+             }
+             if (cap != capture) {
+@@ -1051,6 +1157,15 @@ void spotify_set_playback(bool playing, float volume) { g_playback.store({playin
+ void spotify_next() { queue(kCmdNext); }
+ void spotify_prev() { queue(kCmdPrev); }
+ void spotify_seek_by(int ms) { g_seek_ms += ms; }
++int spotify_phone_shuffle(bool youtube){
++    if(youtube!=radio_web::enabled() || GetTickCount64()>=radio_web::phone_scan_until.load())return -1;
++    return PhoneShuffle::value(g_phone_shuffle.observed.load(),shuffle_key(),GetTickCount());
++}
++bool spotify_phone_set_shuffle(bool youtube,bool on){
++    const auto tag=PhoneShuffle::key(g_selection.current(),youtube);
++    if(youtube!=radio_web::enabled() || GetTickCount64()>=radio_web::phone_scan_until.load())return false;
++    return g_phone_shuffle.request(tag,GetTickCount(),on);
++}
+ void spotify_set_shuffle(bool on) { queue(on ? kCmdShuffleOn : kCmdShuffleOff); }
+ void spotify_repeat(bool on, int times) { queue(on ? kCmdRepeatOn + std::clamp(times, 0, 99) : kCmdRepeatOff); }
+ 
+@@ -1086,6 +1201,11 @@ extern "C" __declspec(dllexport) void CALLBACK SpotifyHelperW(HWND, HINSTANCE, L
+             previous_word=word;
+             g_selection.receive(word);
+         }
++        radio_web::phone_scan_until.store(InterlockedCompareExchange64(&g_shm->phone_until,0,0));
++        InterlockedExchange64(&g_shm->phone_shuffle,LONG64(g_phone_shuffle.observed.load()));
++        if(const auto req=InterlockedExchange64(&g_shm->phone_shuffle_request,0))
++            g_phone_shuffle.pending=uint64_t(req);
++        InterlockedExchange64(&g_shm->phone_status,radio_web::phone_sessions.load());
+         g_playback.store(SpotifyPlayback::unpack(InterlockedCompareExchange64(&g_shm->playback,0,0)));
+         if (const LONG ms = InterlockedExchange(&g_shm->seek_ms, 0)) g_seek_ms += ms;
+         while (cmd_r < g_shm->cmd_w) {
+diff --git a/src/spotify.hpp b/src/spotify.hpp
+index 2ac140ed5a658a058d38e228fe3b7c802c45aebd..b1ecffb5208b7442984383014a740bd72bc58598 100644
+--- a/src/spotify.hpp
++++ b/src/spotify.hpp
+@@ -56,6 +56,9 @@ void spotify_next();
+ void spotify_prev();
+ void spotify_seek_by(int ms);
+ void spotify_set_shuffle(bool on);
++// -1 unavailable, 0 off, 1 on. A true setter result means queued, not confirmed.
++int spotify_phone_shuffle(bool youtube);
++bool spotify_phone_set_shuffle(bool youtube,bool on);
+ // Repeat the song playing in the app `times` more times (0 = until spotify_repeat(false) or a new
+ // song). The controller takes the player back to the song's start just before it ends (Spotify
+ // ignores Windows' repeat-one request). spotify_state().repeat says while it lasts.
+diff --git a/src/spotify_capture.cpp b/src/spotify_capture.cpp
+index e580f0ceabe2243e80acb16705af20931ba654a5..8504ac1741fd321550267539e219dc653aa7e5e8 100644
+--- a/src/spotify_capture.cpp
++++ b/src/spotify_capture.cpp
+@@ -2,6 +2,7 @@
+ #define NOMINMAX
+ #endif
+ #include "spotify_capture.hpp"
++#include "capture_rate.hpp"
+ #include "apple_music.hpp"
+ #include "spotify.hpp"
+ 
+@@ -324,7 +325,12 @@ void run()
+     std::vector<int16_t> pcm;
+     double lvl_ms = -1.0;   // recent loudness (mean square), -1 = not measured yet
+     double agc = 4.0;       // gain towards a normal music level (starts at +12 dB)
++    DWORD measured_pid=0;
++    CaptureRate cap_rate;   // the rate the recording really arrives at (#118)
++    LARGE_INTEGER qpf{};
++    QueryPerformanceFrequency(&qpf);
+     auto close = [&] {
++        cap_rate.gap();
+         if (client) client->Stop();
+         cap.Reset();
+         client.Reset();
+@@ -388,6 +394,8 @@ void run()
+             pid = media_root(target);
+             if (!pid) { Sleep(50); continue; }
+             HRESULT why = S_OK;
++            // Each capture source gets its own rate estimate. Preserve it on a same-player restart.
++            if(pid!=measured_pid){ cap_rate=CaptureRate{}; measured_pid=pid; }
+             client = open_capture(pid, &why);
+             if (client && SUCCEEDED(why = client->GetService(IID_PPV_ARGS(&cap))) && SUCCEEDED(why = client->Start())) {
+                 {
+@@ -504,14 +512,19 @@ void run()
+             if (FAILED(cap->ReleaseBuffer(frames))) { failed(); close(); break; }
+             if (frames) {
+                 const auto stamp = GetTickCount64();
++                LARGE_INTEGER qpc{};
++                QueryPerformanceCounter(&qpc);
++                if (cap_rate.add(frames, (double)qpc.QuadPart / (double)qpf.QuadPart) && g_log)
++                    g_log("%s: %s's sound arrives at %u Hz, not the 48 kHz asked for; it's played at its own rate now "
++                          "(it played too fast and cut out before)", target_tag(target), target_name(target), cap_rate.rate);
+                 {
+                     std::lock_guard<std::mutex> lock(g_route_mu);
+                     if (!g_on.load() || epoch != g_epoch) break;
+-                    game_feed_push(pcm.data(), frames, 48000, g_gain.load());
++                    game_feed_push(pcm.data(), frames, cap_rate.rate, g_gain.load());
+                     if (target == 1 && signal) g_signal_ms = stamp;
+                 }
+                 if (target == 1 && signal && stamp >= next_signal_log && g_log) {
+-                    g_log("spotify: native PCM signal -> game feed (48 kHz stereo)");
++                    g_log("spotify: native PCM signal -> game feed (%u Hz stereo)", cap_rate.rate);
+                     next_signal_log = stamp + 30000;
+                 }
+             }
+diff --git a/src/vice_favorites.hpp b/src/vice_favorites.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c801454dae8c57a7331918a478d4e1a6bfdaadd4
+--- /dev/null
++++ b/src/vice_favorites.hpp
+@@ -0,0 +1,176 @@
++#pragma once
++#include <windows.h>
++#include <algorithm>
++#include <set>
++#include <tuple>
++#include <utility>
++#include <string>
++#include <vector>
++
++namespace vicephone {
++struct Favorite {
++    bool youtube;
++    std::string title,artist;
++};
++
++// Local bookmarks only. A title and artist are not account track IDs.
++// The first line identifies the format. The remaining fields are UTF-8,
++// with \t, \r, \n and \\ escapes. Newest first, one record per line.
++struct Favorites {
++private:
++    static constexpr size_t maxBytes=4u*1024u*1024u, maxRows=10000, maxField=4096;
++    static constexpr const char* header="source\ttitle\tartist\n";
++    std::wstring file;
++    std::string original;
++    std::vector<Favorite> rows;
++
++    struct Handle {
++        HANDLE h=INVALID_HANDLE_VALUE;
++        Handle()=default;
++        Handle(const Handle&)=delete;
++        ~Handle(){close();}
++        void close(){if(h!=INVALID_HANDLE_VALUE){CloseHandle(h);h=INVALID_HANDLE_VALUE;}}
++    };
++    static bool equal(const Favorite& a,const Favorite& b){
++        return a.youtube==b.youtube && a.title==b.title && a.artist==b.artist;
++    }
++    static bool valid(const std::string& s){
++        if(s.empty())return true;
++        if(s.size()>maxField || !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),nullptr,0))return false;
++        for(unsigned char c:s)if(c==127 || (c<32 && c!='\n' && c!='\r' && c!='\t'))return false;
++        return true;
++    }
++    static bool valid(const Favorite& f){
++        return valid(f.title) && valid(f.artist) && f.title.find_first_not_of(" \t\r\n")!=std::string::npos;
++    }
++    static std::string escape(const std::string& s){
++        std::string out;
++        for(char c:s){
++            switch(c){
++                case '\\':out+="\\\\";break;
++                case '\t':out+="\\t";break;
++                case '\r':out+="\\r";break;
++                case '\n':out+="\\n";break;
++                default:
++                    if(out.empty() && (c=='=' || c=='+' || c=='-' || c=='@'))out+='\\';
++                    out+=c;
++            }
++        }
++        return out;
++    }
++    static bool decode(const std::string& s,std::string& out){
++        for(size_t i=0;i<s.size();++i){
++            const char c=s[i];
++            if(c!='\\'){
++                if(c=='\t' || c=='\r' || c=='\n')return false;
++                out+=c;
++            }else{
++                if(++i==s.size())return false;
++                switch(s[i]){
++                    case '\\':out+='\\';break;
++                    case 't':out+='\t';break;
++                    case 'r':out+='\r';break;
++                    case 'n':out+='\n';break;
++                    case '=':case '+':case '-':case '@':
++                        if(!out.empty())return false;
++                        out+=s[i];break;
++                    default:return false;
++                }
++            }
++            if(out.size()>maxField)return false;
++        }
++        return true;
++    }
++    static bool read(const std::wstring& path,Handle& in,std::string& bytes){
++        in.h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,
++                         OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
++        if(in.h==INVALID_HANDLE_VALUE)return GetLastError()==ERROR_FILE_NOT_FOUND;
++        BY_HANDLE_FILE_INFORMATION info{};
++        if(GetFileType(in.h)!=FILE_TYPE_DISK || !GetFileInformationByHandle(in.h,&info) ||
++           (info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)) ||
++           info.nFileSizeHigh || !info.nFileSizeLow || info.nFileSizeLow>maxBytes)return false;
++        bytes.resize(info.nFileSizeLow);
++        DWORD got=0;
++        return ReadFile(in.h,bytes.data(),DWORD(bytes.size()),&got,nullptr) && got==bytes.size();
++    }
++    static bool parse(const std::string& bytes,std::vector<Favorite>& into){
++        if(bytes.empty())return true; // absent only, zero-length files fail read()
++        if(bytes.compare(0,std::char_traits<char>::length(header),header)!=0)return false;
++        size_t i=std::char_traits<char>::length(header);
++        std::set<std::tuple<bool,std::string,std::string>> seen;
++        while(i<bytes.size()){
++            const auto end=bytes.find('\n',i);
++            if(end==std::string::npos || end-i>maxField*4+32 || into.size()>=maxRows)return false;
++            const auto line=bytes.substr(i,end-i);
++            const auto p=line.find('\t');
++            if(p==std::string::npos)return false;
++            const auto q=line.find('\t',p+1);
++            if(q==std::string::npos)return false;
++            const auto name=line.substr(0,p);
++            if(name!="Spotify" && name!="YouTube Music")return false;
++            Favorite f{name=="YouTube Music",{},{}};
++            if(!decode(line.substr(p+1,q-p-1),f.title) || !decode(line.substr(q+1),f.artist) ||
++               !valid(f) || !seen.emplace(f.youtube,f.title,f.artist).second)return false;
++            into.push_back(std::move(f));
++            i=end+1;
++        }
++        return true;
++    }
++    bool save(const std::string& bytes){
++        // Serialize competing instances and hold the old file against writes.
++        // A stale instance refuses to overwrite any external edits.
++        Handle lock,in,out;
++        const auto lockPath=file+L".lock";
++        lock.h=CreateFileW(lockPath.c_str(),GENERIC_WRITE|DELETE,0,nullptr,CREATE_NEW,
++                           FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,nullptr);
++        if(lock.h==INVALID_HANDLE_VALUE)return false;
++        std::string current;
++        if(!read(file,in,current) || current!=original)return false;
++        const auto tmp=file+L"."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64())+L".tmp";
++        out.h=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++        if(out.h==INVALID_HANDLE_VALUE)return false;
++        DWORD written=0;
++        const bool ok=WriteFile(out.h,bytes.data(),DWORD(bytes.size()),&written,nullptr) &&
++                      written==bytes.size() && FlushFileBuffers(out.h);
++        out.close();
++        in.close(); // MoveFileEx requires the old target closed, still protected by .lock
++        if(ok && MoveFileExW(tmp.c_str(),file.c_str(),MOVEFILE_WRITE_THROUGH |
++                              (current.empty()?0:MOVEFILE_REPLACE_EXISTING)))return true;
++        DeleteFileW(tmp.c_str()); // only our exclusively created temporary
++        return false;
++    }
++public:
++    bool load(const std::wstring& folder,unsigned slot=0) noexcept try {
++        if(slot>3 || folder.empty() || folder.find(L'\0')!=std::wstring::npos)return false;
++        auto path=slot==0 ? folder+L"\\vice-air-favorites.tsv"
++                          : folder+L"\\vice-air-mix-"+std::to_wstring(slot)+L".tsv";
++        if(!file.empty())return path==file;
++        std::vector<Favorite> parsed;
++        Handle in;
++        std::string bytes;
++        if(!read(path,in,bytes) || !parse(bytes,parsed))return false;
++        file.swap(path);original.swap(bytes);rows.swap(parsed);return true;
++    } catch(...){return false;}
++    const std::vector<Favorite>& list()const noexcept{return rows;}
++    bool has(const Favorite& f)const {
++        return std::any_of(rows.begin(),rows.end(),[&](const Favorite& r){return equal(r,f);});
++    }
++    bool toggle(const Favorite& f) noexcept try{
++        if(file.empty() || !valid(f))return false;
++        auto next=rows;
++        auto it=std::find_if(next.begin(),next.end(),[&](const Favorite& r){return equal(r,f);});
++        if(it==next.end()){
++            if(next.size()>=maxRows)return false;
++            next.insert(next.begin(),f);
++        }else next.erase(it);
++        std::string bytes=header;
++        for(const auto& r:next){
++            bytes+=r.youtube?"YouTube Music\t":"Spotify\t";
++            bytes+=escape(r.title)+'\t'+escape(r.artist)+'\n';
++            if(bytes.size()>maxBytes)return false;
++        }
++        if(!save(bytes))return false;
++        rows.swap(next);original.swap(bytes);return true;
++    }catch(...){return false;}
++};
++} // namespace vicephone
+diff --git a/src/vice_handset.hpp b/src/vice_handset.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d722e714abf6bc02b5734095814b1a7db2a2bc3f
+--- /dev/null
++++ b/src/vice_handset.hpp
+@@ -0,0 +1,153 @@
++#pragma once
++#include "vice_surface.hpp"
++#include "vice_handset_art.hpp"
++#include "vice_phone.hpp"
++#include <condition_variable>
++#include <thread>
++#include <array>
++
++namespace vicephone {
++// Only compose pixels off-thread. VISE handles and the render target never
++// leave the script tick. Keep one pending view and one finished page at most.
++struct Compositor {
++    std::mutex guard;
++    std::condition_variable wake;
++    std::thread thread;
++    View next;
++    std::vector<uint8_t> completed;
++    uint64_t session=0;
++    bool waiting=false,done=false,failed=false;
++    void run() noexcept {
++        try{
++            HandsetArt painter;
++            std::vector<uint8_t> pixels;
++            for(;;){
++                std::unique_lock<std::mutex> lk(guard);
++                wake.wait(lk,[&]{return waiting || done;});
++                if(done)return;
++                const auto seq=session;
++                View v=std::move(next);waiting=false;
++                lk.unlock();
++                bool ok=painter.raster(v,pixels);
++                lk.lock();
++                if(seq==session && !waiting){
++                    failed=!ok || pixels.size()!=690u*1206*4;
++                    if(!failed)completed.swap(pixels);
++                }
++            }
++        } catch(...){std::lock_guard<std::mutex> l(guard);failed=true;done=true;}
++    }
++    void discard(){
++        std::lock_guard<std::mutex> l(guard);
++        ++session;waiting=false;next={};completed.clear();failed=false;
++    }
++    void stop(){
++        {std::lock_guard<std::mutex> l(guard);done=true;}
++        wake.notify_one();if(thread.joinable())thread.join();
++    }
++    ~Compositor(){stop();}
++    void send(const View& v){
++        if(!thread.joinable())thread=std::thread([this]{run();});
++        {std::lock_guard<std::mutex> l(guard);next=v;waiting=true;}
++        wake.notify_one();
++    }
++    bool take(std::vector<uint8_t>& dst){
++        std::lock_guard<std::mutex> l(guard);
++        if(!completed.empty()){dst.clear();dst.swap(completed);}
++        return !failed && !done;
++    }
++};
++inline bool same_page(const View& a,const View& b){
++    if(a.menu!=b.menu || a.library!=b.library || a.sunset!=b.sunset || a.note!=b.note || a.xbox!=b.xbox ||
++       a.revision!=b.revision || a.total!=b.total || a.libraryReady!=b.libraryReady || a.youtube!=b.youtube)return false;
++    if(a.library)return a.searching==b.searching && a.canReplay==b.canReplay && a.query==b.query &&
++        a.cursor==b.cursor && a.index==b.index && a.confirmRemove==b.confirmRemove &&
++        a.playlist==b.playlist && a.mix==b.mix && a.members==b.members;
++    if(a.menu)return a.row==b.row && a.shuffle==b.shuffle && a.repeat==b.repeat && a.players==b.players &&
++        a.playing==b.playing && a.title==b.title;
++    return a.likeAvailable==b.likeAvailable && a.liking==b.liking && a.liked==b.liked &&
++        a.playing==b.playing && a.youtube==b.youtube && a.xbox==b.xbox &&
++        a.cover==b.cover && a.mode==b.mode && a.note==b.note && a.artist==b.artist &&
++        a.title==b.title && a.player==b.player && std::floor(a.elapsed)==std::floor(b.elapsed) &&
++        std::floor(a.duration)==std::floor(b.duration);
++}
++struct Handset {
++    Surface surface;
++    Compositor worker;
++    View sent;
++    bool requested=false,session=false;
++    uint64_t sampled=0,again=0,back_until=0;
++    struct Page {uint64_t key=0,last=0;uint32_t hash=0;};
++    Page pages[3]{};
++    int current=-1;
++    std::vector<uint8_t> bytes;
++    bool upload(Panel& p,uint64_t now){
++        if(bytes.empty() || now<again)return true;
++        static constexpr const char* names[]={"vice_air_p3_a","vice_air_p3_b","vice_air_p3_c"};
++        const int use=(current+1)%3;
++        auto& page=pages[use];
++        if(page.key && now-page.last<550)return true;
++        uint64_t key=0;
++        auto status=p.api.picture_rgba(p.api.ctx,names[use],690,1206,bytes.data(),bytes.size(),&key);
++        if(status==VISE_ERR_UNAVAILABLE){again=now+100;return true;}
++        if(status!=VISE_OK || !key)return false;
++        page.key=key;page.hash=vise::game::joaat32(names[use]);
++        current=use;again=now+120;bytes.clear();return true;
++    }
++    void release(Panel& p){
++        for(auto& page:pages){
++            if(!page.key)continue;
++            auto status=p.api.picture_release(p.api.ctx,page.key);
++            if(status==VISE_OK || status==VISE_ERR_NOT_FOUND)page={};
++        }
++    }
++    void shutdown(Panel& p){
++        const vise::game::NativeInvoker inv(p.host);
++        if(surface.id && p.host)surface.retire(inv,GetTickCount64());
++        worker.stop();
++        if(!surface.id)release(p); // VISE retires in-flight resources on game shutdown
++    }
++    template<class Log>
++    void tick(Panel& p,const vise::game::NativeInvoker& inv,Handle ped,uint64_t now,Log log){
++        if(!p.opened && !session && !surface.id && !pages[0].key && !pages[1].key && !pages[2].key &&
++           now>=back_until)return;
++        if(p.opened && !session){
++            session=true;requested=false;sampled=0;again=0;current=-1;
++        }
++        const char* error=nullptr;
++        if(p.opened){
++            Surface::shield(inv);
++            try{
++                auto changed=p.updated.load();
++                if(changed && changed!=sampled && !p.paused_since){
++                    sampled=changed;
++                    if(!requested || !same_page(sent,p.view)){
++                        worker.send(p.view);sent=p.view;requested=true;
++                    }
++                }
++                if(!worker.take(bytes))error="frame composition unavailable";
++                if(!error && !surface.closing && !upload(p,now))error="handset texture unavailable";
++                const bool confirmed=surface.confirmed,attached=surface.attached;
++                const Page blank{};
++                const auto& page=current>=0?pages[current]:blank;
++                if(!error && !surface.step(inv,ped,true,now,page.key,page.hash))error=surface.reason;
++                if(current>=0)pages[current].last=now;
++                if(!attached && surface.attached)log("vice-phone: handset requested (690x1206), controls live");
++                if(!confirmed && surface.confirmed)log("vice-phone: handset display confirmed (690x1206)");
++            }catch(...){error="handset composition stopped";}
++            if(error){p.close(error);log("vice-phone: closed (%s)",error);}
++        }
++        if(!p.opened){
++            if(session){
++                if(p.last_back && now>=p.last_back && now-p.last_back<150)back_until=now+180;
++                session=false;worker.discard();sent={};bytes.clear();current=-1;
++            }
++            if(now<back_until)Surface::shield(inv);
++            const bool had=surface.attached;
++            surface.retire(inv,now);
++            if(had && !surface.attached)log("vice-phone: handset released");
++            if(!surface.id)release(p);
++        }
++    }
++};
++} // namespace vicephone
+diff --git a/src/vice_handset_art.hpp b/src/vice_handset_art.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7744f26bb70c6163a97e470ec968ef5c0bd6d568
+--- /dev/null
++++ b/src/vice_handset_art.hpp
+@@ -0,0 +1,513 @@
++#pragma once
++
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#include <objidl.h>
++#include <gdiplus.h>
++#include "vice_phone_draw.hpp"
++#include <cstring>
++#include <vector>
++#pragma comment(lib, "gdiplus.lib")
++
++namespace vicephone {
++namespace handset_detail {
++namespace gp = Gdiplus;
++struct Palette {
++    unsigned paper,ink,muted,accent,rule,heart;
++};
++constexpr Palette daylight{0xf8f5ef,0x21242e,0x5b606b,0x255ec8,0xd9d6ce,0xc42159};
++constexpr Palette afterDark{0x0b1327,0xf0faff,0xb2c4da,0x51f6e3,0x334362,0xff6098};
++constexpr int width=690,height=1206,side=478,artX=(width-side)/2,artY=126;
++
++// GDI+ stores ARGB as BGRA bytes. Swap R/B in the drawing colors instead of
++// shuffling every pixel each second. The source cover also has RGBA byte order.
++inline gp::Color rgb(unsigned c, BYTE alpha=255){
++    return gp::Color(alpha,BYTE(c),BYTE(c>>8),BYTE(c>>16));
++}
++inline std::wstring utf(std::string_view s){
++    auto n=std::min(s.size(),size_t(1024));
++    while(n && n<s.size() && (static_cast<unsigned char>(s[n])&0xc0)==0x80)--n;
++    wchar_t buf[1025];
++    int len=MultiByteToWideChar(CP_UTF8,0,s.data(),int(n),buf,1024);
++    for(int i=0;i<len;++i)if(buf[i]<32 || buf[i]==0x2028 || buf[i]==0x2029)buf[i]=L' ';
++    if(n<s.size())buf[len++]=L'\u2026';
++    return std::wstring(buf,len);
++}
++struct Page {
++    gp::Graphics g;
++    bool valid=true;
++    const Palette& colors;
++    explicit Page(gp::Bitmap& bmp,const Palette& pal=daylight):g(&bmp),colors(pal){
++        check(g.GetLastStatus());
++        check(g.SetPageUnit(gp::UnitPixel));
++        check(g.SetSmoothingMode(gp::SmoothingModeAntiAlias));
++        check(g.SetTextRenderingHint(gp::TextRenderingHintAntiAliasGridFit));
++    }
++    void check(gp::Status s){if(s!=gp::Ok)valid=false;}
++    void line(float x,float y,float u,float v,float weight,unsigned c,BYTE a=255){
++        gp::Pen p(rgb(c,a),weight);
++        p.SetLineCap(gp::LineCapRound,gp::LineCapRound,gp::DashCapRound);
++        check(g.DrawLine(&p,x,y,u,v));
++    }
++    void disc(float x,float y,float radius,unsigned c){
++        gp::SolidBrush b(rgb(c));
++        check(g.FillEllipse(&b,x-radius,y-radius,radius*2,radius*2));
++    }
++    void ring(float x,float y,float r,float thickness,unsigned c,BYTE alpha=255){
++        gp::Pen pen(rgb(c,alpha),thickness);
++        check(g.DrawEllipse(&pen,x-r,y-r,2*r,2*r));
++    }
++    void arc(float x,float y,float r,float thickness,float angle,float length,unsigned c){
++        gp::Pen p(rgb(c),thickness);
++        p.SetLineCap(gp::LineCapRound,gp::LineCapRound,gp::DashCapRound);
++        check(g.DrawArc(&p,x-r,y-r,r*2,r*2,angle,length));
++    }
++    // A tiny version of the original station mark, drawn with the rest of the header.
++    void record(float x,float y){
++        disc(x,y,30,0x071125);
++        arc(x,y,28,4,119,170,0x51f6e3);
++        arc(x,y,28,4,-53,154,0xff548d);
++        ring(x,y,22,1.7f,0x225069);
++        arc(x,y,22,2.5f,194,48,0x51f6e3);
++        arc(x,y,22,2.5f,21,49,0xff548d);
++        gp::LinearGradientBrush label(gp::RectF(x-18,y-18,36,36),rgb(0xffba54),
++                                      rgb(0xff287a),gp::LinearGradientModeVertical);
++        check(g.FillEllipse(&label,x-18,y-18,36.f,36.f));
++        for(int i=0;i<4;++i)line(x-17,y+3+i*4,x+17,y+3+i*4,1.7f,0x071125);
++        const gp::PointF mark[]={{x-11,y-9},{x-4,y-9},{x+.5f,y+1},{x+9,y-13},
++                                 {x+16,y-13},{x+2,y+10},{x-4,y+10}};
++        gp::SolidBrush white(rgb(0xf4fcff));
++        gp::Pen edge(rgb(0x071125),3);
++        check(g.DrawPolygon(&edge,mark,7));
++        check(g.FillPolygon(&white,mark,7));
++    }
++    void backdrop(){
++        const gp::Rect canvas(-1,-1,width+2,height+2);
++        gp::LinearGradientBrush base(canvas,rgb(0x113749),rgb(0x0e1027),
++                                      gp::LinearGradientModeForwardDiagonal);
++        check(g.FillRectangle(&base,canvas));
++        // Only the two narrow bands either side of the cover show record grooves.
++        for(int i=0;i<9;++i) {
++            const float r=254+i*14.f;
++            arc(345,365,r,1.2f,143,74,0x214054);
++            arc(345,365,r,1.2f,-37,74,0x2f3655);
++        }
++        arc(345,365,282,4.5f,179,29,0x42dccc);
++        arc(345,365,268,2.f,184,19,0x308e90);
++        arc(345,365,282,4.5f,4,26,0xff477f);
++        arc(345,365,268,2.f,8,14,0xa64d82);
++        gp::Pen frame(rgb(0x354963),2);
++        check(g.DrawRectangle(&frame,artX-1,artY-1,side+2,side+2));
++        record(67,53);
++    }
++    void text(float x,float y,float w,float size,unsigned color,std::string_view str,
++              bool bold=false,gp::StringAlignment align=gp::StringAlignmentCenter){
++        if(str.empty())return;
++        const auto s=utf(str);
++        gp::StringFormat fmt;
++        fmt.SetFormatFlags(gp::StringFormatFlagsNoWrap);
++        fmt.SetTrimming(gp::StringTrimmingEllipsisCharacter);
++        fmt.SetAlignment(align);
++        fmt.SetLineAlignment(gp::StringAlignmentCenter);
++        const bool symbol=std::any_of(s.begin(),s.end(),[](wchar_t c){return c>=0xd83c && c<=0xd83e;});
++        const auto face=symbol?L"Segoe UI Emoji":L"Segoe UI";
++        const auto weight=(bold&&!symbol)?gp::FontStyleBold:gp::FontStyleRegular;
++        // Let ordinary full-length titles fit before resorting to ellipses.
++        if(size>40){
++            gp::Font probe(face,size,weight,gp::UnitPixel);
++            gp::RectF m{};
++            if(g.MeasureString(s.data(),int(s.size()),&probe,gp::PointF(0,0),&m)==gp::Ok &&
++               m.Width>w-4)size=std::max(36.f,std::floor(size*(w-9)/m.Width));
++        }
++        gp::Font f(face,size,weight,gp::UnitPixel);
++        const gp::RectF bounds(x,y-size*.83f,w,size*1.66f);
++        gp::SolidBrush b(rgb(color));
++        check(g.DrawString(s.data(),int(s.size()),&f,bounds,&fmt,&b));
++    }
++    void triangle(float x,float y,float half,int dir,unsigned c){
++        gp::SolidBrush b(rgb(c));
++        const auto dx=dir*half*.82f;
++        const gp::PointF points[]={{x-dx,y-half},{x+dx,y},{x-dx,y+half}};
++        check(g.FillPolygon(&b,points,3));
++    }
++    // Original fallback sleeve. The lit label sits at the horizon of a vinyl record.
++    void sunset(){
++        constexpr int m=side/2;
++        const gp::Rect bounds(0,0,side,side);
++        gp::LinearGradientBrush sky(bounds,rgb(0x172649),rgb(0xf77769),gp::LinearGradientModeVertical);
++        check(g.FillRectangle(&sky,bounds));
++        gp::SolidBrush water(rgb(0x1d2445));
++        check(g.FillRectangle(&water,0,m,side,m));
++        for(int i=0;i<25;++i){
++            const float y=m+7.f+i*9.f;
++            line(0,y,side,y,i%3?1.f:2.f,i%2?0x7279b9:0xfe8f82,BYTE(130-4*i));
++        }
++        for(int i=1;i<57;++i)
++            disc(float((i*193)%side),float(8+(i*i*47)%157),i%5?.85f:1.55f,0xffeee0);
++        disc(m,m,205,0x101325);
++        ring(m,m,205,2,0xf1aec0,122);
++        for(int i=0;i<30;++i){
++            const float r=98+3.3f*i;
++            ring(m,m,r,1,0xa3b1d9,i%6==0?92:36);
++        }
++        for(int r=97;r<198;r+=2){
++            gp::Pen p(rgb(0x6974ad,48),2);
++            for(int a:{-63,117})check(g.DrawArc(&p,m-r,m-r,2*r,2*r,float(a),36.f));
++        }
++        ring(m,m,89,2,0x7789bf,180);
++        gp::LinearGradientBrush sunset(gp::Rect(m-82,m-82,164,164),
++                rgb(0xffcf76),rgb(0xff4c72),gp::LinearGradientModeVertical);
++        check(g.FillEllipse(&sunset,m-82,m-82,164,164));
++        for(int i=1;i<=7;++i){
++            const float y=m+10.f*i;
++            const float reach=std::sqrt(82.f*82.f-100.f*i*i);
++            line(m-reach,y,m+reach,y,1.6f+i*.95f,0x101325);
++        }
++        disc(m,m,12,0x101325);disc(m,m,5,0xffdcac);
++    }
++    void badge(float x,float y,char key,bool xbox){
++        const auto& [paper,ink,muted,blue,rule,heart]=colors;
++        disc(x,y,21,ink);
++        if(xbox){
++            text(x-21,y-1,42,26,paper,std::string_view(&key,1),true);
++        }else if(key=='B')ring(x,y,10,3,paper);
++        else if(key=='X'){
++            gp::Pen p(rgb(paper),3);
++            check(g.DrawRectangle(&p,x-9,y-9,18.f,18.f));
++        }else{
++            line(x-8,y-8,x+8,y+8,3,paper);line(x-8,y+8,x+8,y-8,3,paper);
++        }
++    }
++    void pad(float x,float y,int dir){
++        // Show an actual d-pad. The arrow highlights the direction to press.
++        auto rect=[&](float l,float t,float w,float h,unsigned color){
++            gp::SolidBrush b(rgb(color));check(g.FillRectangle(&b,l,t,w,h));
++        };
++        rect(x-21,y-8,42,16,colors.ink);
++        rect(x-8,y-21,16,42,colors.ink);
++        line(x-5,y+7*dir,x,y+13*dir,3.4f,colors.paper);
++        line(x+5,y+7*dir,x,y+13*dir,3.4f,colors.paper);
++        line(x,y-5*dir,x,y+11*dir,3.4f,colors.paper);
++    }
++    void rightPad(float x,float y){
++        gp::SolidBrush b(rgb(colors.ink));
++        check(g.FillRectangle(&b,x-21,y-8,42.f,16.f));
++        check(g.FillRectangle(&b,x-8,y-21,16.f,42.f));
++        line(x+7,y-5,x+13,y,3.4f,colors.paper);
++        line(x+7,y+5,x+13,y,3.4f,colors.paper);
++        line(x-6,y,x+11,y,3.4f,colors.paper);
++    }
++    void heart(float x,float y,const View& v){
++        gp::GraphicsPath path;
++        path.AddBezier(x,y+15,x-35,y-7,x-10,y-23,x,y-10);
++        path.AddBezier(x,y-10,x+10,y-23,x+35,y-7,x,y+15);
++        path.CloseFigure();
++        if(v.liking){
++            for(int i=-1;i<=1;++i)disc(x+i*11,y,3.5f,colors.heart);
++        }else if(v.liked){
++            gp::SolidBrush fill(rgb(colors.heart));
++            check(g.FillPath(&fill,&path));
++        }else{
++            gp::Pen p(rgb(colors.heart),3.2f);
++            check(g.DrawPath(&p,&path));
++        }
++    }
++    void controls(const View& v){
++        const auto& [paper,ink,muted,accent,rule,pink]=colors;
++        const float y=924.f,center=width*.5f;
++        const float prompts=y+86;
++        for(int dir:{-1,1}){
++            const auto x=center+dir*202;
++            triangle(x-dir*4,y,22,dir,ink);
++            line(x+dir*20,y-19,x+dir*20,y+19,6,ink);
++            text(x-62,prompts,124,29,ink,
++                v.xbox?(dir<0?"LB":"RB"):(dir<0?"L1":"R1"),true);
++        }
++        disc(center,y,54,v.sunset?accent:ink);
++        if(v.playing){
++            line(center-10,y-15,center-10,y+15,10,paper);
++            line(center+10,y-15,center+10,y+15,10,paper);
++        }else triangle(center+5,y,23,1,paper);
++        badge(center,prompts,'A',v.xbox);
++        line(44,1050.f,646,1050.f,2,rule);
++        const float row=1093.f;
++        badge(65,row,'X',v.xbox);
++        text(97,row-2,236,31,ink,"Switch player",false,gp::StringAlignmentNear);
++        if(v.likeAvailable){
++            rightPad(361,row);heart(413,row,v);
++            text(445,row-2,234,30,ink,v.liking?"Saving":v.liked?"Saved on PC":"Save on PC",false,gp::StringAlignmentNear);
++        }
++        pad(65,1158,-1);
++        text(97,1156,169,30,ink,"Controls",false,gp::StringAlignmentNear);
++        pad(298,1158,+1);
++        text(330,1156,147,30,ink,"Theme",false,gp::StringAlignmentNear);
++        badge(519,1158,'B',v.xbox);
++        text(551,1156,126,30,ink,"Back",false,gp::StringAlignmentNear);
++    }
++    void options(const View& v){
++        const auto& [paper,ink,muted,accent,rule,pink]=colors;
++        const auto left=gp::StringAlignmentNear,right=gp::StringAlignmentFar;
++        text(43,157,602,49,ink,"Player controls",true,left);
++        text(45,219,600,31,muted,v.title.empty()?"Start a song in your player":std::string_view(v.title),false,left);
++        const auto status=[&](bool web){
++            const bool current=web==v.youtube;
++            if(current && !v.title.empty())return "Selected";
++            if(v.players<0)return current?"Selected":"Checking";
++            return (v.players&(web?2:1))?(current?"Selected":"Ready"):(current?"Selected":"Open app");
++        };
++        const auto row=[&](Row index,std::string_view name,std::string_view state){
++            float y=293+int(index)*74.f;
++            bool sel=index==v.row;
++            if(sel){
++                line(78,y,612,y,65,accent,37);
++                line(55,y-16,55,y+16,6,accent);
++            }
++            text(80,y-2,342,34,sel?accent:ink,name,sel,left);
++            text(414,y-1,201,29,sel?accent:muted,state,sel,right);
++        };
++        row(Row::spotify,"Spotify",status(false));
++        row(Row::youtube,"YouTube Music",status(true));
++        row(Row::transport,v.playing?"Pause":"Play",v.xbox?"A":"Cross");
++        row(Row::previous,"Previous track",v.xbox?"LB":"L1");
++        row(Row::next,"Next track",v.xbox?"RB":"R1");
++        row(Row::shuffle,"Shuffle",v.shuffle<0?"Use player":v.shuffle?"On":"Off");
++        row(Row::repeat,"Repeat song",v.repeat?"On":"Off");
++        row(Row::theme,"Theme",v.sunset?"Sunset":"White");
++        row(Row::saved,"Saved on PC",v.libraryReady?std::to_string(v.total):"Unavailable");
++        row(Row::exportPage,"Export playlists","HTML");
++        line(44,1013,646,1013,2,rule);
++        const auto hint=v.row==Row::saved?"Browse favorites and three mixes":
++                  v.row==Row::exportPage?"Update your local song search page":
++                  v.row==Row::shuffle && v.shuffle<0?"Set shuffle in your music app":
++                  v.row==Row::spotify || v.row==Row::youtube?"Play a song in the app to connect":
++                  v.row==Row::repeat?"Uses your Custom Radio repeat count":"Choose a control";
++        text(32,1060,626,29,accent,v.note.empty()?std::string_view(hint):std::string_view(v.note),true);
++        pad(62,1147,-1);pad(116,1147,+1);
++        text(149,1146,120,30,ink,"Move",false,left);
++        badge(300,1147,'A',v.xbox);
++        text(333,1146,144,30,ink,"Select",false,left);
++        badge(504,1147,'B',v.xbox);
++        text(537,1146,125,30,ink,"Back",false,left);
++    }
++    void library(const View& v){
++        const auto& [paper,ink,muted,accent,rule,pink]=colors;
++        const auto left=gp::StringAlignmentNear,right=gp::StringAlignmentFar;
++        const auto label=[](unsigned n)->std::string{
++            return n?"Mix "+std::to_string(n):"Saved on PC";
++        };
++        const auto key=[&](float x,float y,char k,std::string_view title,float w){
++            if(k=='Y' && !v.xbox){
++                disc(x,y,21,ink);
++                line(x,y-11,x+11,y+8,3,paper);
++                line(x+11,y+8,x-11,y+8,3,paper);
++                line(x-11,y+8,x,y-11,3,paper);
++            }else badge(x,y,k,v.xbox);
++            text(x+32,y-2,w,30,ink,title,false,left);
++        };
++        const auto direction=[&](float x,float y,int sign,std::string_view title){
++            disc(x,y,21,ink);
++            line(x-sign*10,y,x+sign*10,y,3,paper);
++            line(x+sign*2,y-8,x+sign*10,y,3,paper);
++            line(x+sign*2,y+8,x+sign*10,y,3,paper);
++            text(x+32,y-2,216,30,ink,title,false,left);
++        };
++        const bool tracks=v.libraryReady && v.total>0 && v.index<v.total;
++        const std::string count=std::to_string(v.total)+(v.total==1?" result":" results");
++        const auto heading=label(v.playlist);
++        text(40,151,392,46,ink,v.searching?"Search":heading,true,left);
++        text(408,154,240,27,accent,v.searching?heading:
++                (v.xbox?"LB / RB   Lists":"L1 / R1   Lists"),true,right);
++
++        if(v.searching || !v.query.empty()){
++            // Magnifier and query. Keep the end visible while typing a long search.
++            ring(62,216,11,3,accent);
++            line(70,224,81,235,3,accent);
++            const auto query=v.query.size()>15?"..."+v.query.substr(v.query.size()-12):v.query;
++            text(95,219,356,30,query.empty()?muted:ink,
++                 query.empty()?"Song or artist":query,false,left);
++            text(439,219,209,27,muted,count,false,right);
++        }else{
++            text(42,219,400,28,muted,v.playlist?"Local playlist":"All saved songs",false,left);
++            text(412,219,236,28,accent,tracks?std::to_string(v.index+1)+" / "+std::to_string(v.total):
++                 (v.libraryReady?"0 songs":"Unavailable"),true,right);
++        }
++        if(v.searching){
++            constexpr std::string_view grid="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
++            for(unsigned i=0;i<grid.size();++i){
++                const float x=90.f+102*(i%6),y=324.f+101*(i/6);
++                const bool active=i==v.cursor;
++                if(active)disc(x,y,42,accent);
++                else ring(x,y,41,2,rule);
++                text(x-41,y-2,82,37,active?paper:ink,grid.substr(i,1),true);
++            }
++            text(34,933,622,29,accent,v.note.empty()?"D-pad to move":v.note,true);
++            line(44,984,646,984,2,rule);
++            key(65,1047,'A',"Type",214);
++            key(387,1047,'X',"Erase",214);
++            key(65,1133,'Y',"Results",214);
++            key(387,1133,'B',"Cancel",214);
++            return;
++        }
++        if(tracks){
++            const size_t first=v.index-v.index%View::perPage;
++            for(size_t i=0;i<View::perPage && i<v.total-first;++i){
++                const auto& song=v.saved[i];
++                const float y=316.f+119.f*float(i);
++                const bool active=first+i==v.index;
++                const auto focus=v.confirmRemove?pink:accent;
++                if(active){
++                    line(85,y,605,y,110,focus,34);
++                    line(52,y-18,52,y+18,6,focus);
++                }
++                text(75,y-23,542,34,active?focus:ink,song.title,true,left);
++                text(75,y+20,337,27,muted,song.artist,false,left);
++                text(415,y+20,201,24,muted,song.youtube?"YouTube Music":"Spotify",true,right);
++            }
++        }else{
++            ring(345,454,52,3,rule);
++            for(int i=-2;i<=2;++i){
++                const float h=26.f-std::abs(i)*9.f;
++                line(345.f+i*12,454-h,345.f+i*12,454+h,6,accent);
++            }
++            text(30,568,630,37,ink,!v.libraryReady?"Local library unavailable":
++                !v.query.empty()?"No matches":v.playlist?"This mix is empty":"No songs saved yet",true);
++            text(36,631,618,28,muted,!v.libraryReady?"Check your files before restarting":
++                !v.query.empty()?"Search again or erase the query":
++                v.playlist?"Add songs from Saved on PC":"Save a track from the player");
++        }
++        line(44,868,646,868,2,rule);
++        if(v.confirmRemove && tracks){
++            text(31,925,628,33,pink,v.playlist?"Remove from "+heading+"?":"Remove this saved song?",true);
++            const auto& item=v.saved[v.index%View::perPage];
++            text(38,996,614,30,ink,item.title,false);
++            key(65,1117,'A',"Remove",210);
++            key(387,1117,'B',"Cancel",204);
++            return;
++        }
++        text(30,916,630,28,accent,v.note.empty()?(tracks?"D-pad up / down to move":""):v.note,true);
++        if(tracks && !v.playlist){
++            direction(65,986,-1,"Target "+label(v.mix));
++            const bool member=v.mix<v.members.size() && v.members[v.mix];
++            if(member)text(360,984,285,30,accent,"In "+label(v.mix),true,left);
++            else key(386,986,'X',"Add to "+label(v.mix),234);
++        }
++        if(tracks){
++            direction(65,1056,+1,"Remove");
++            if(v.canReplay)key(386,1056,'A',"Replay",225);
++        }
++        key(65,1141,'Y',"Search",210);
++        key(386,1141,'B',"Back",206);
++    }
++
++    void display(const View& v){
++        const auto& [paper,ink,muted,blue,rule,pink]=colors;
++        constexpr int bars[]={16,33,49,26,14};
++        if(!v.sunset)for(int i=0;i<5;++i)line(48.f+11*i,54-bars[i]*.5f,48.f+11*i,54+bars[i]*.5f,7,blue);
++        text(109,51,229,39,ink,"Vice Air",true,gp::StringAlignmentNear);
++        const std::string_view source=v.player.empty()?(v.youtube?"YouTube Music":"Spotify"):std::string_view(v.player);
++        text(333,54,319,30,blue,source,true,gp::StringAlignmentFar);
++        line(44,98,646,98,2,rule);
++        if(v.library){library(v);return;}
++        if(v.menu){options(v);return;}
++        const std::string_view mode=v.mode.empty()?(v.playing?"PLAYING":"PAUSED"):std::string_view(v.mode);
++        text(40,645,610,26,blue,v.note.empty()?mode:std::string_view(v.note),true);
++        text(30,698,630,46,ink,v.title.empty()?"No track selected":std::string_view(v.title),true);
++        text(36,752,618,34,muted,v.artist);
++        const auto progress=std::isfinite(v.progress)?std::clamp(v.progress,0.f,1.f):0.f;
++        const auto end=48+594*progress;
++        line(48,808,642,808,7,rule);
++        if(progress>0 && v.sunset){
++            gp::LinearGradientBrush ramp(gp::PointF(42,808),gp::PointF(648,808),
++                                          rgb(0xffba54),rgb(0xff2777));
++            gp::Pen pen(&ramp,7);
++            pen.SetLineCap(gp::LineCapRound,gp::LineCapRound,gp::DashCapRound);
++            check(g.DrawLine(&pen,48.f,808.f,end,808.f));
++        }else if(progress>0)line(48,808,end,808,7,blue);
++        disc(end,808,11,v.sunset?pink:blue);
++        auto clockTag=[](double n){
++            const int sec=int(std::clamp(n,0.,359999.));
++            char buf[16];
++            std::snprintf(buf,sizeof(buf),"%d:%02d",sec/60,sec%60);
++            return std::string(buf);
++        };
++        const bool validDuration=std::isfinite(v.duration)&&v.duration>0;
++        const auto elapsed=std::isfinite(v.elapsed)?clockTag(validDuration?std::min(v.elapsed,v.duration):v.elapsed):"--:--";
++        text(41,846,180,27,muted,elapsed,false,gp::StringAlignmentNear);
++        text(469,846,180,27,muted,validDuration?clockTag(v.duration):"--:--",false,gp::StringAlignmentFar);
++        controls(v);
++    }
++};
++} // namespace handset_detail
++
++// Own one instance on the raster worker. Construction and destruction must
++// occur there, never in DllMain. Neither the live game nor the HUD is queried.
++struct HandsetArt {
++    HandsetArt(){
++        Gdiplus::GdiplusStartupInput init;
++        init.SuppressExternalCodecs=TRUE;
++        if(Gdiplus::GdiplusStartup(&token,&init,nullptr)!=Gdiplus::Ok)token=0;
++    }
++    ~HandsetArt(){if(token)Gdiplus::GdiplusShutdown(token);}
++    HandsetArt(const HandsetArt&)=delete;
++    HandsetArt& operator=(const HandsetArt&)=delete;
++    bool raster(const View& v,std::vector<uint8_t>& rgba) noexcept {
++        using namespace handset_detail;
++        try{
++            if(!token || (!v.menu && !cover(v.cover)))return false;
++            rgba.resize(size_t(width)*height*4);
++            {
++                gp::Bitmap bmp(width,height,width*4,PixelFormat32bppPARGB,rgba.data());
++                if(bmp.GetLastStatus()!=gp::Ok)return false;
++                Page page(bmp,v.sunset?afterDark:daylight);
++                if(v.sunset && v.menu){
++                    gp::LinearGradientBrush base(gp::Rect(-2,-2,width+4,height+4),rgb(0x113749),rgb(0x0e1027),gp::LinearGradientModeForwardDiagonal);
++                    page.check(page.g.FillRectangle(&base,-1,-1,width+2,height+2));
++                    page.record(67,53);
++                }else if(v.sunset)page.backdrop();
++                else page.check(page.g.Clear(rgb(daylight.paper)));
++                page.display(v);
++                if(!page.valid)return false;
++            }
++            if(!v.menu && !v.library)for(int y=0;y<side;++y)
++                std::memcpy(rgba.data()+((y+artY)*width+artX)*4,sleeve.data()+y*side*4,side*4);
++            return true;
++        }catch(...){return false;}
++    }
++private:
++    ULONG_PTR token=0;
++    std::vector<uint8_t> sleeve;
++    std::weak_ptr<const fm::CoverImage> last;
++    bool cached=false,blank=false;
++    bool cover(const std::shared_ptr<const fm::CoverImage>& src){
++        using namespace handset_detail;
++        const bool valid=src && src->w>0 && src->h>0 && src->w<=4096 && src->h<=4096 &&
++            src->rgba.size()==size_t(src->w)*src->h*4;
++        if(cached && (valid?(!blank && last.lock()==src):blank))return true;
++        cached=false;
++        sleeve.resize(side*side*4);
++        gp::Bitmap bmp(side,side,side*4,PixelFormat32bppPARGB,sleeve.data());
++        if(bmp.GetLastStatus()!=gp::Ok)return false;
++        Page page(bmp);
++        page.check(page.g.Clear(rgb(daylight.ink)));
++        if(valid){
++            // Decode once per change into a bounded, aspect-fitted square.
++            auto bytes=src->rgba;
++            gp::Bitmap image(src->w,src->h,src->w*4,PixelFormat32bppARGB,bytes.data());
++            if(image.GetLastStatus()!=gp::Ok)return false;
++            const float scale=float(side)/std::max(src->w,src->h);
++            const float w=src->w*scale,h=src->h*scale;
++            gp::ImageAttributes borders;
++            borders.SetWrapMode(gp::WrapModeTileFlipXY);
++            page.check(page.g.SetInterpolationMode(gp::InterpolationModeHighQualityBicubic));
++            page.check(page.g.SetPixelOffsetMode(gp::PixelOffsetModeHalf));
++            page.check(page.g.DrawImage(&image,gp::RectF((side-w)/2,(side-h)/2,w,h),
++                             0.f,0.f,float(src->w),float(src->h),gp::UnitPixel,&borders));
++            page.g.Flush(gp::FlushIntentionSync);
++        }else page.sunset();
++        last=src;blank=!valid;
++        return cached=page.valid;
++    }
++};
++} // namespace vicephone
+diff --git a/src/vice_news.hpp b/src/vice_news.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f6a84142249aa480924e2a564e0d0f0db7dc0e3
+--- /dev/null
++++ b/src/vice_news.hpp
+@@ -0,0 +1,17 @@
++#pragma once
++#include <cstdint>
++namespace viceair {
++// A session-local rotation of recording IDs. A repeat is eligible once three
++// other recordings have aired, or twelve minutes have passed, whichever is first.
++struct NewsRotation {
++    struct Entry { uint32_t id=0; uint64_t at=0; } played[3]{};
++    unsigned next=0;
++    bool take(uint32_t id,uint64_t now) {
++        if(!id)return false;
++        for(const auto& entry:played)
++            if(entry.id==id && now>=entry.at && now-entry.at<720000)return false;
++        played[next]={id,now};
++        next=(next+1)%3; return true;
++    }
++};
++}
+diff --git a/src/vice_phone.hpp b/src/vice_phone.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4e9d3b1cbee59f48f34faea147f241507643db3
+--- /dev/null
++++ b/src/vice_phone.hpp
+@@ -0,0 +1,355 @@
++#pragma once
++#include "vice_phone_draw.hpp"
++#include <vise/game_ui.hpp>
++#include <windows.h>
++#include <xinput.h>
++#include "vice_theme.hpp"
++#include "vice_favorites.hpp"
++#include "vice_playlist_page.hpp"
++#include <atomic>
++#include <mutex>
++#include <cstdint>
++
++namespace fm {
++bool phone_cover(const std::shared_ptr<const CoverImage>&,float,float,float,float);
++}
++namespace vicephone {
++inline bool fresh(uint64_t scan,uint64_t now){return (scan>>2)!=0 && now>=(scan>>2) && now-(scan>>2)<2000;}
++inline bool ready(uint64_t scan,bool from_web){return (scan & (from_web?1u:2u))!=0;}
++enum class Action { none, open, close, play, next, previous, change, theme, options, shuffle, repeat, heart, eraseSaved, addMix, exportList, chooseMix, search, replay };
++struct Keys {
++    bool armed=false;
++    unsigned prior=0;
++    uint64_t last=0;
++    Action read(unsigned buttons, uint64_t now) {
++        constexpr unsigned mask=XINPUT_GAMEPAD_Y|XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_RIGHT|XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_X|XINPUT_GAMEPAD_B|
++            XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER;
++        const auto pressed=buttons & ~prior & mask;
++        prior=buttons;
++        if(!armed){armed=!(buttons&mask);return Action::none;}
++        if(pressed & XINPUT_GAMEPAD_B) return Action::close;
++        if(!pressed || (pressed & (pressed-1)) || now-last<180)return Action::none;
++        last=now;
++        if(pressed==XINPUT_GAMEPAD_Y)return Action::search;
++        if(pressed==XINPUT_GAMEPAD_DPAD_LEFT)return Action::chooseMix;
++        if(pressed==XINPUT_GAMEPAD_DPAD_RIGHT)return Action::heart;
++        if(pressed==XINPUT_GAMEPAD_DPAD_UP)return Action::options;
++        if(pressed==XINPUT_GAMEPAD_DPAD_DOWN)return Action::theme;
++        if(pressed==XINPUT_GAMEPAD_X)return Action::change;
++        if(pressed==XINPUT_GAMEPAD_A)return Action::play;
++        return pressed==XINPUT_GAMEPAD_LEFT_SHOULDER?Action::previous:Action::next;
++    }
++};
++// D-pad Up opens controls. A nested Back goes to the sleeve without releasing the handset.
++struct Navigator {
++    bool menu=false;
++    Row row=Row::transport;
++    bool library=false,confirmRemove=false;
++    unsigned playlist=0,mix=1,cursor=0;
++    bool searching=false;
++    std::string query,original;
++    size_t beforeSearch=0;
++    static constexpr const char* alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
++    size_t index=0;
++    Action route(Action act,bool youtube,size_t total=0){
++        if(library){
++            if(searching){
++                if(act==Action::close){searching=false;query=original;index=beforeSearch;}
++                if(act==Action::search)searching=false;
++                if(act==Action::options)cursor=(cursor+30)%36;
++                if(act==Action::theme)cursor=(cursor+6)%36;
++                if(act==Action::heart)cursor=cursor/6*6+(cursor+1)%6;
++                if(act==Action::chooseMix)cursor=cursor/6*6+(cursor+5)%6;
++                if(act==Action::play && query.size()<30)query+=alphabet[cursor];
++                if(act==Action::change && !query.empty())query.pop_back();
++                return Action::none;
++            }
++            if(act==Action::search){
++                confirmRemove=false;searching=true;original=query;beforeSearch=index;index=0;cursor=0;
++                return Action::none;
++            }
++            if(act==Action::close){
++                if(confirmRemove)confirmRemove=false;
++                else if(!query.empty()){query.clear();index=0;}
++                else library=false;
++                return Action::none;
++            }
++            if(act==Action::play){
++                if(confirmRemove){confirmRemove=false;return index<total?Action::eraseSaved:Action::none;}
++                return index<total?Action::replay:Action::none;
++            }
++            confirmRemove=false;
++            if(act==Action::heart && index<total)confirmRemove=true;
++            if(act==Action::previous || act==Action::next){
++                playlist=(playlist+(act==Action::next?1:3))%4;index=0;
++            }
++            if(act==Action::options && index)--index;
++            if(act==Action::theme && index+1<total)++index;
++            if(!playlist && act==Action::change && index<total)return Action::addMix;
++            if(!playlist && act==Action::chooseMix)mix=mix%3+1;
++            return Action::none;
++        }
++        if(act==Action::chooseMix || act==Action::search)return Action::none;
++        if(!menu){
++            if(act!=Action::options)return act;
++            menu=true;row=Row::transport;
++            return Action::none;
++        }
++        if(act==Action::close){menu=false;return Action::none;}
++        if(act==Action::options || act==Action::theme){
++            constexpr int n=int(Row::count);
++            row=Row((int(row)+(act==Action::theme?1:n-1))%n);
++            return Action::none;
++        }
++        if(act==Action::heart)return Action::none;
++        if(act!=Action::play)return act;
++        switch(row){
++            case Row::youtube:
++            case Row::spotify:
++                if(youtube==(row==Row::youtube)){menu=false;return Action::none;}
++                return Action::change;
++            case Row::transport:return Action::play;
++            case Row::previous:return Action::previous;
++            case Row::next:return Action::next;
++            case Row::shuffle:return Action::shuffle;
++            case Row::repeat:return Action::repeat;
++            case Row::theme:return Action::theme;
++            case Row::exportPage:return Action::exportList;
++            case Row::saved:query.clear();library=true;playlist=0;index=0;confirmRemove=false;return Action::none;
++            default:return Action::none;
++        }
++    }
++};
++// Rebuild only when a user edits the query, switches lists or changes a favorite.
++struct Matches {
++    std::string query;
++    std::vector<size_t> ids;
++    unsigned playlist=99;
++    size_t revision=0;
++    static std::string key(const std::string& text){
++        std::string result;
++        for(unsigned char c:text){
++            if(c>='a' && c<='z')c-=32;
++            if((c>='A' && c<='Z') || (c>='0' && c<='9'))result+=char(c);
++        }
++        return result;
++    }
++    void update(const Navigator& nav,const std::vector<Favorite>& items,size_t rev){
++        if(revision==rev && nav.playlist==playlist && nav.query==query)return;
++        ids.clear();query=nav.query;revision=rev;playlist=nav.playlist;
++        for(size_t i=0;i<items.size();++i)
++            if(query.empty() || key(items[i].title).find(query)!=std::string::npos ||
++               key(items[i].artist).find(query)!=std::string::npos)ids.push_back(i);
++    }
++};
++// Selection, ownership and transport are handled only on the game script tick.
++struct Panel {
++    static constexpr uint32_t token=0x56415234;
++    vise_gameui_api_v1 api{};
++    const vise_host_api_v1 *host=nullptr;
++    uint64_t picture=0, retry=0, refresh=0, note_end=0, launch=0;
++    uint32_t tile=0;
++    int slot=-1;
++    Navigator nav;
++    bool opened=false,disabled=false;
++    unsigned attempts=0;
++    Keys keys;
++    unsigned select_prev=0;
++    bool pending_fill=false;
++    uint64_t pending_until=0, generation=0, clear_gen=0, last_back=0, paused_since=0;
++    const char *reason="idle";
++    bool fallback=false;
++    View view;
++    std::string message;
++    std::atomic<uint64_t> updated{0};
++    bool bind(const vise_host_api_v1* h){
++        if(!h || h->abi_major!=1 || h->abi_minor<4 ||
++           h->size<offsetof(vise_host_api_v1,invoke_native)+sizeof h->invoke_native ||
++           !h->invoke_native || !h->query_capability)return false;
++        int32_t cap=0;
++        if(h->query_capability(h->ctx,{"natives",7},&cap)!=VISE_OK || !cap)return false;
++        host=h;
++        return true;
++    }
++    void close(const char* why="shutdown"){
++        reason=why; pending_until=0; pending_fill=false; paused_since=0;
++        updated.store(0);
++        if(opened && api.ctx && api.phone_overlay_set)
++            api.phone_overlay_set(api.ctx,token,0,nullptr);
++        opened=false; nav={}; view={}; keys={}; slot=-1; message.clear(); note_end=0;
++    }
++    void stop(){
++        close();
++        host=nullptr;
++        if(tile && api.phone_app_remove)api.phone_app_remove(api.ctx,tile);
++        if(picture && api.picture_release)api.picture_release(api.ctx,picture);
++        tile=0;picture=0;api={};
++    }
++    template<class Log> bool prepare(uint64_t now,Log log){
++        if(!host || disabled)return false;
++        if(tile)return true;
++        if(now<retry)return false;
++        retry=now+5000;
++        if(!api.ctx){
++            using Fetch=int (VISE_CALL*)(void*,uint32_t);
++            auto mod=GetModuleHandleW(L"vise_core.dll");
++            auto fetch=mod?reinterpret_cast<Fetch>(GetProcAddress(mod,"vise_core_get_gameui_api")):nullptr;
++            vise_gameui_api_v1 a{};
++            if(!fetch || !fetch(&a,sizeof a) || !a.ctx || a.version!=VISE_GAMEUI_API_VERSION ||
++               a.size<offsetof(vise_gameui_api_v1,phone_overlay_set)+sizeof a.phone_overlay_set ||
++               !a.picture_load||!a.picture_release||!a.phone_app_add||!a.phone_app_remove||
++               !a.phone_app_poll||!a.phone_screen_state||!a.phone_overlay_set||!a.picture_rgba||
++               !a.phone_is_open||!a.phone_call_state){
++                if(!attempts++)log("vice-phone: waiting for compatible phone API");
++                return false;
++            }
++            api=a;
++        }
++        if(!picture){
++            const auto s=api.picture_load(api.ctx,"vice-air/vice-air.png","vice_air_record_01",&picture);
++            if(s!=VISE_OK || !picture){
++                picture=0;
++                if(attempts++<3)log("vice-phone: waiting for tile icon (%d)",int(s));
++                return false;
++            }
++        }
++        uint32_t id=0;
++        const auto s=api.phone_app_add(api.ctx,"vice_air_radio","Vice Air",picture,&id);
++        if((s==VISE_OK || s==VISE_ERR_UNAVAILABLE) && id){
++            tile=id;log("vice-phone: registered Vice Air tile (status %d)",int(s));return true;
++        }
++        if(attempts++<3)log("vice-phone: tile registration unavailable (%d)",int(s));
++        return false;
++    }
++    void note(std::string s,uint64_t now){
++        message=std::move(s);note_end=now+1900;refresh=0;
++    }
++    enum class Focus { unknown, ours, other };
++    // Script thread only. After Back, VISE can lose the selection event while
++    // the game still shows the correct title over the highlighted icon.
++    Focus selected(int& at) const {
++        vise_gameui_phone_app_v1 app{};
++        if(api.phone_selected_app && api.phone_selected_app(api.ctx,&app)==VISE_OK){
++            if(!app.custom || app.locked || app.id!=tile)return Focus::other;
++            at=int(app.slot);
++            return Focus::ours;
++        }
++        vise_gameui_phone_grid_v1 grid{};grid.size=sizeof grid;
++        if(!api.phone_grid_snapshot || api.phone_grid_snapshot(api.ctx,&grid)!=VISE_OK ||
++           !grid.inputs_enabled || grid.focused_index<0 ||
++           grid.count>VISE_GAMEUI_PHONE_HOME_MAX || uint32_t(grid.focused_index)>=grid.count)
++            return Focus::unknown;
++        const auto& item=grid.tiles[grid.focused_index];
++        if(!item.enabled || item.app_id!=tile)return Focus::other;
++        at=grid.focused_index;
++        return Focus::ours;
++    }
++    Action poll(bool allowed,unsigned pad,uint64_t now,bool focused=true){
++        if(!tile)return Action::none;
++        // A held Shift must not swallow an independent controller or Enter tap.
++        // Track releases even with the phone closed or the game unfocused.
++        const unsigned select=(pad&XINPUT_GAMEPAD_A) |
++            ((GetAsyncKeyState(VK_RETURN)&0x8000)?1u:0u) |
++            ((GetAsyncKeyState(VK_SPACE)&0x8000)?2u:0u) |
++            ((GetAsyncKeyState(VK_SHIFT)&0x8000)?4u:0u);
++        const bool edge=(select & ~select_prev) && focused && allowed;
++        select_prev=select;
++        uint32_t event=0;
++        const bool pressed=api.phone_app_poll(api.ctx,tile,&event)==VISE_OK && event==tile;
++        if(!opened && !pressed && !edge && !pending_until)return Action::none;
++        vise_gameui_phone_state_v1 s{};s.size=sizeof s;
++        vise_gameui_phone_call_info_t call{};call.size=sizeof call;
++        int32_t on=0;
++        if(!allowed || api.phone_is_open(api.ctx,&on)!=VISE_OK || !on ||
++           api.phone_screen_state(api.ctx,&s)!=VISE_OK || !s.home_active){
++            if(opened || pending_until || pressed)close(allowed?"phone closed":"menu or player unavailable");
++            return Action::none;
++        }
++        if(api.phone_call_state(api.ctx,&call)==VISE_OK && call.screen_registered &&
++           (call.is_on_call || call.state==VISE_GAMEUI_PHONE_CALL_RINGING)){
++            close("call");return Action::none;
++        }
++        const bool other=s.overlay_token && s.overlay_token!=token;
++        if(other || (s.native_overlay_busy && !s.overlay_token)){
++            close("another app");return Action::none;
++        }
++        // Screen state reports the overlay owner while active, but still exposes
++        // the underlying tile. Never put the player over Settings or another app.
++        if(s.focused_app_kind==VISE_GAMEUI_PHONE_FOCUS_STOCK_APP ||
++           (s.focused_app_kind==VISE_GAMEUI_PHONE_FOCUS_VISE_APP && s.focused_app_id!=tile) ||
++           (s.focused_tile_id && s.focused_tile_id!=tile)){
++            close("different app selected");return Action::none;
++        }
++        // A launch is consumed once. The exact fill it arrived in increments
++        // generation on completion. A new clear or any later fill invalidates it.
++        const bool finishing=pending_until && pending_fill && !s.home_fill_active &&
++            s.home_fill_generation==generation+1 && clear_gen==s.home_clear_generation;
++        if(finishing){generation=s.home_fill_generation;pending_fill=false;}
++        const bool rebuilt=generation!=s.home_fill_generation || clear_gen!=s.home_clear_generation ||
++            (s.home_fill_active && !pending_fill);
++        if((opened || pending_until) && rebuilt){
++            close("home rebuilt");
++            if(!pressed && !edge)return Action::none;
++        }
++        if(!opened){
++            if((pad&XINPUT_GAMEPAD_B) || (GetAsyncKeyState(VK_BACK)&0x8000)){
++                close("back");return Action::none;
++            }
++            if(last_back && now-last_back<280 && !edge)return Action::none;
++            if(pending_until && now>pending_until)close("launch expired");
++            if(!pressed && !edge && !pending_until)return Action::none;
++            int at=s.focused_slot;
++            const auto focus=s.home_fill_active?Focus::unknown:selected(at);
++            if(focus==Focus::other || (pending_until && slot>=0 && at>=0 && slot!=at)){
++                close("selection changed");return Action::none;
++            }
++            if(!pending_until){
++                if(!pressed && focus!=Focus::ours)return Action::none;
++                generation=s.home_fill_generation;clear_gen=s.home_clear_generation;
++                pending_until=now+1250;fallback=!pressed;slot=at;pending_fill=s.home_fill_active!=0;
++            }
++            if(pressed)fallback=false;
++            if(s.home_fill_active || !focused || (fallback && focus!=Focus::ours))return Action::none;
++            if(s.overlay_token!=token && api.phone_overlay_set(api.ctx,token,1,"Vice Air")!=VISE_OK){
++                reason="claim deferred";return Action::none;
++            }
++            opened=true;slot=at;keys={};launch=now;refresh=0;pending_until=0;pending_fill=false;
++            return Action::open;
++        }
++        if(s.overlay_token!=token || (slot>=0 && s.focused_slot>=0 && slot!=s.focused_slot)){
++            close(s.overlay_token!=token?"ownership lost":"selection moved");return Action::close;
++        }
++        if(!focused){
++            if(!paused_since)paused_since=now;
++            keys={};updated.store(0);
++            return Action::none;
++        }
++        if(paused_since){
++            int at=s.focused_slot;
++            if(selected(at)==Focus::other || (slot>=0 && at>=0 && slot!=at)){
++                close("selection changed");return Action::close;
++            }
++            paused_since=0;refresh=0;keys={};
++        }
++        if((GetAsyncKeyState(VK_BACK)|GetAsyncKeyState('R'))&0x8000)pad|=XINPUT_GAMEPAD_B;
++        if(GetAsyncKeyState('J')&0x8000)pad|=XINPUT_GAMEPAD_LEFT_SHOULDER;
++        if(GetAsyncKeyState('L')&0x8000)pad|=XINPUT_GAMEPAD_RIGHT_SHOULDER;
++        if((GetAsyncKeyState('K')|GetAsyncKeyState(VK_RETURN))&0x8000)pad|=XINPUT_GAMEPAD_A;
++        if(((nav.menu?0:GetAsyncKeyState('M'))|GetAsyncKeyState(VK_UP))&0x8000)pad|=XINPUT_GAMEPAD_DPAD_UP;
++        if(((nav.menu?0:GetAsyncKeyState('T'))|GetAsyncKeyState(VK_DOWN))&0x8000)pad|=XINPUT_GAMEPAD_DPAD_DOWN;
++        if(nav.library && (GetAsyncKeyState('U')&0x8000))pad|=XINPUT_GAMEPAD_Y;
++        if(GetAsyncKeyState(VK_LEFT)&0x8000)pad|=XINPUT_GAMEPAD_DPAD_LEFT;
++        if((GetAsyncKeyState('H')|GetAsyncKeyState(VK_RIGHT))&0x8000)pad|=XINPUT_GAMEPAD_DPAD_RIGHT;
++        if(GetAsyncKeyState('I')&0x8000)pad|=XINPUT_GAMEPAD_X;
++        if(now-launch<180)return Action::none;
++        const auto act=keys.read(pad,now);
++        if(act==Action::close && !nav.menu){last_back=now;close("back");}
++        return act;
++    }
++    void present(View v,uint64_t now){
++        if(!opened || paused_since)return;
++        if(now<note_end)v.note=message;
++        view=std::move(v);updated.store(now);refresh=now+125;
++    }
++};
++} // namespace vicephone
+diff --git a/src/vice_phone.inc b/src/vice_phone.inc
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d54561eed152079b7fe5ee19f15d80b0272431e
+--- /dev/null
++++ b/src/vice_phone.inc
+@@ -0,0 +1,281 @@
++// Script tick only. Share the radio's selected session and its one playback worker.
++// No tokens, browser tabs, credentials, memory patches or second audio source.
++vicephone::Panel phone_ui;
++vicephone::Handset phone_glass;
++vicephone::Theme phone_theme;
++std::array<vicephone::Favorites,4> phone_lists;
++auto& phone_saved=phone_lists[0];
++bool phone_saved_ready=false,phone_loaded=false;
++size_t phone_revision=0;
++vicephone::Matches phone_results;
++
++uint64_t phone_changing_until=0,phone_replay_after=0;
++bool phone_replay_ready(const vicephone::Favorite& item,uint64_t now,bool car){
++    if(now<phone_changing_until || !g_cfg.spotify || item.youtube!=g_cfg.dj_youtube_web ||
++       fm::radio_web::enabled()!=item.youtube || g_spotify_station<0 ||
++       g_engine.station_index()!=g_spotify_station || (car && !g_custom_live && !g_custom_here))return false;
++    const auto media=fm::spotify_state();
++    return media.target==1 && media.found && media.len_s>0 && media.len_s<86400 &&
++        media.pos_s>=0 && media.title==item.title && media.artist==item.artist;
++}
++bool phone_portable=false;
++
++
++bool service_music_phone(bool focused,bool allowed,bool car,uint64_t now){
++    using Act=vicephone::Action;
++    if(car || !g_cfg.spotify || g_engine.station_index()!=g_spotify_station)phone_portable=false;
++    if(!phone_ui.prepare(now,[](const char *fmt,int status=0){logf(fmt,status);}))return false;
++    const bool was=phone_ui.opened;
++    auto cmd=phone_ui.poll(allowed,g_pad_now,now,focused);
++    if(phone_ui.opened)fm::radio_web::phone_scan_until.store(now+1100);
++    if(phone_ui.paused_since)return true;
++    if(cmd==Act::open)logf("vice-phone: opened (%s, %s)",car?"vehicle":"on foot",phone_ui.fallback?"selected icon":"tile event");
++    if(was && !phone_ui.opened)logf("vice-phone: closed (%s)",phone_ui.reason);
++    if(!phone_ui.opened)return was;
++    phone_theme.load(g_dir);
++    if(!phone_loaded && !g_dir.empty()){
++        phone_saved_ready=true;
++        for(unsigned slot=0;slot<phone_lists.size();++slot)
++            if(!phone_lists[slot].load(g_dir,slot))phone_saved_ready=false;
++        phone_loaded=true;
++        if(!phone_saved_ready)logf("vice-phone: local favorites unavailable");
++    }
++    if(cmd==Act::none || cmd==Act::open || !phone_glass.surface.attached || phone_glass.surface.closing)return true;
++    phone_ui.refresh=0;
++    const bool in_menu=phone_ui.nav.menu;
++    auto& list=phone_lists[phone_ui.nav.playlist];
++    if(phone_ui.nav.library)phone_results.update(phone_ui.nav,list.list(),phone_revision);
++    cmd=phone_ui.nav.route(cmd,g_cfg.dj_youtube_web,phone_results.ids.size());
++    if(cmd==Act::none){
++        phone_ui.note_end=0;
++        if(in_menu!=phone_ui.nav.menu)logf("vice-phone: %s",phone_ui.nav.menu?"player controls":"now playing");
++        return true;
++    }
++    if(cmd==Act::exportList){
++        const bool ok=phone_saved_ready && vicephone::export_page(g_dir,phone_lists);
++        phone_ui.note(ok?"Playlist page updated on PC":"Could not export playlists",now);
++        logf("vice-phone: local playlist page %s",ok?"updated":"unavailable");
++        return true;
++    }
++    if(cmd==Act::eraseSaved || cmd==Act::addMix || cmd==Act::replay){
++        const auto& screen=phone_ui.view;
++        const auto i=phone_ui.nav.index;
++        if(!phone_saved_ready || i>=phone_results.ids.size() || !screen.library || screen.searching ||
++           screen.query!=phone_ui.nav.query ||
++           screen.index!=i || screen.playlist!=phone_ui.nav.playlist || screen.revision!=phone_revision){
++            phone_ui.note("Check the selected song",now);return true;
++        }
++        const auto item=list.list()[phone_results.ids[i]];
++        if(cmd==Act::replay){
++            if(now<phone_replay_after)return true;
++            if(!screen.canReplay || !phone_replay_ready(item,now,car)){
++                phone_ui.note("Load this song in the player first",now);return true;
++            }
++            if(!request_selected_player(true)){
++                phone_ui.note("Player unavailable",now);return true;
++            }
++            g_user_paused=false;phone_portable=!car && !g_custom_here;
++            // Existing transport clamps a negative seek to the start. Do not skip tracks.
++            phone_replay_after=now+1500;
++            fm::spotify_seek_by(-86400000);
++            phone_ui.note("Replay requested",now);
++            logf("vice-phone: matching track replay requested");
++            return true;
++        }
++        if(cmd==Act::addMix){
++            const unsigned mix=phone_ui.nav.mix;
++            auto& target=phone_lists[mix];
++            if(screen.mix!=mix){phone_ui.note("Check the selected mix",now);return true;}
++            if(target.has(item)){phone_ui.note("Already in this mix",now);return true;}
++            if(target.toggle(item)){
++                ++phone_revision;
++                phone_ui.note("Added to Mix "+std::to_string(mix),now);
++            }else phone_ui.note("Could not update mix",now);
++        }else if(screen.confirmRemove){
++            if(list.toggle(item)){
++                if(i && i+1>=phone_results.ids.size())--phone_ui.nav.index;
++                ++phone_revision;
++                phone_ui.note("Removed from this list",now);
++            }else phone_ui.note("Could not update list",now);
++        }
++        return true;
++    }
++    if(cmd==Act::theme){
++        const bool saved=phone_theme.toggle();
++        const char *name=phone_theme.sunset?"Sunset":"White";
++        phone_ui.note(std::string(name)+(saved?" theme":" (session only)"),now);
++        logf("vice-phone: %s theme (%s)",name,saved?"saved":"session only");
++        return true;
++    }
++    if(g_spotify_station<0 || !g_cfg.spotify){
++        phone_ui.note("Enable Spotify / YouTube Music",now);return true;
++    }
++    if(now<phone_changing_until){phone_ui.note("Switching player",now);return true;}
++    if(cmd==Act::change){
++        const bool web=g_cfg.dj_youtube_web;
++        if(!web && !fm::radio_web::from_shortcut().pid){
++            phone_ui.note("Open YouTube Music - Radio",now);return true;
++        }
++        const auto scan=fm::radio_web::phone_sessions.load();
++        if(!vicephone::fresh(scan,now)){
++            phone_ui.note("Checking players. Try again",now);return true;
++        }
++        if(!vicephone::ready(scan,web)){
++            phone_ui.note(web?"Play a song in Spotify first":"Play in YouTube Music first",now);
++            logf("vice-phone: target not ready, kept current source");return true;
++        }
++        std::lock_guard<std::recursive_mutex> lock(g_pause_menu_mu);
++        const auto err=save_option(*fm::menu::field("dj_youtube_web"),web?"1":"0",web?"0":"1");
++        phone_ui.note(err.empty()?"Switching player":"Check Music player in Settings",now);
++        if(err.empty())logf("vice-phone: selected %s",web?"Spotify":"YouTube Music");
++        return true;
++    }
++    if(cmd==Act::shuffle || cmd==Act::repeat || cmd==Act::heart){
++        const auto st=fm::spotify_state();
++        const bool web=g_cfg.dj_youtube_web;
++        if(g_engine.station_index()!=g_spotify_station || !st.found || st.target!=1 ||
++           fm::radio_web::enabled()!=web || st.title.empty() || phone_ui.view.title!=st.title ||
++           phone_ui.view.artist!=st.artist || phone_ui.view.youtube!=web){
++            phone_ui.note("Play a song in the selected app",now);return true;
++        }
++        if(cmd==Act::heart){
++            if(!phone_saved_ready || !phone_ui.view.likeAvailable){
++                phone_ui.note("Local favorites unavailable",now);return true;
++            }
++            const vicephone::Favorite item{web,st.title,st.artist};
++            const bool liked=phone_saved.has(item);
++            if(liked!=phone_ui.view.liked){phone_ui.note("Track changed. Try again",now);return true;}
++            if(phone_saved.toggle(item)){
++                ++phone_revision;
++                phone_ui.note(liked?"Removed from this PC":"Saved on this PC",now);
++                logf("vice-phone: local favorite %s",liked?"removed":"saved");
++            }else phone_ui.note("Could not update saved list",now);
++            return true;
++        }
++        if(cmd==Act::shuffle){
++            const int state=fm::spotify_phone_shuffle(web);
++            if(state<0){phone_ui.note("Set shuffle in your music app",now);return true;}
++            if(state!=phone_ui.view.shuffle){phone_ui.note("Shuffle changed. Try again",now);return true;}
++            const bool queued=fm::spotify_phone_set_shuffle(web,state==0);
++            phone_ui.note(queued?"Shuffle requested":"Check shuffle in the player",now);
++            logf("vice-phone: shuffle %s",queued?"requested":"unavailable");
++        }else{
++            fm::spotify_repeat(!st.repeat,g_cfg.repeat_count);
++            phone_ui.note(st.repeat?"Stop repeat requested":"Repeat requested",now);
++            logf("vice-phone: repeat requested");
++        }
++        return true;
++    }
++    if(car && !g_custom_live && !g_custom_here){
++        phone_ui.note("Tune the car radio to Custom",now);return true;
++    }
++    const bool same=g_engine.station_index()==g_spotify_station;
++    const bool commanded=g_active && !g_user_paused && same;
++    if(cmd==Act::play && commanded){
++        g_user_paused=true;phone_portable=false;
++        phone_ui.note("Paused",now);logf("vice-phone: pause");return true;
++    }
++    if(g_cfg.dj_youtube_web && !fm::radio_web::from_shortcut().pid){
++        phone_ui.note("Open YouTube Music - Radio",now);return true;
++    }
++    if(!same && !g_engine.select_station(g_spotify_station)){
++        phone_ui.note("Enable this source in Settings",now);return true;
++    }
++    if(!request_selected_player(true)){phone_ui.note("Player unavailable",now);return true;}
++    if(cmd==Act::play){
++        g_user_paused=false;
++        phone_portable=!car && !g_custom_here;
++        phone_ui.note("Play requested",now);
++        logf("vice-phone: play (%s)",phone_portable?"portable":"radio");
++    } else {
++        const auto st=fm::spotify_state();
++        if(!same || !st.found || st.target!=1 || fm::radio_web::enabled()!=bool(g_cfg.dj_youtube_web)){
++            phone_ui.note("Start a song in the player first",now);return true;
++        }
++        const bool next=cmd==Act::next;
++        if(next)g_engine.next_track();else g_engine.prev_track();
++        g_np_skip_ms=now;
++        logf("vice-phone: %s track",next?"next":"previous");
++        phone_ui.note(next?"Next requested":"Previous requested",now);
++    }
++    return true;
++}
++
++void refresh_music_phone(bool car,bool portable,uint64_t now){
++    if(!phone_ui.opened || now<phone_ui.refresh)return;
++    vicephone::View v{};
++    v.sunset=phone_theme.sunset;
++    v.menu=phone_ui.nav.menu;
++    v.row=phone_ui.nav.row;
++    v.youtube=g_cfg.dj_youtube_web;
++    v.xbox=xbox_names();
++    v.playlist=phone_ui.nav.library?phone_ui.nav.playlist:0;
++    const auto& items=phone_lists[v.playlist].list();
++    v.total=items.size();
++    v.mix=phone_ui.nav.mix;
++    v.revision=phone_revision;
++    v.libraryReady=phone_saved_ready;
++    v.library=phone_ui.nav.library;
++    if(v.library){
++        phone_results.update(phone_ui.nav,items,phone_revision);
++        const auto& ids=phone_results.ids;
++        v.total=ids.size();
++        v.searching=phone_ui.nav.searching;
++        v.query=phone_ui.nav.query;
++        v.cursor=phone_ui.nav.cursor;
++        v.index=phone_ui.nav.index;
++        if(!v.searching && v.index<v.total)v.canReplay=phone_replay_ready(items[ids[v.index]],now,car);
++        v.confirmRemove=phone_ui.nav.confirmRemove;
++        if(!v.playlist && v.index<v.total){
++            const auto& prev=phone_ui.view;
++            if(prev.library && !prev.playlist && prev.revision==v.revision && prev.index==v.index && prev.query==v.query)v.members=prev.members;
++            else for(unsigned m=1;m<4;++m)v.members[m]=phone_lists[m].has(items[ids[v.index]]);
++        }
++        const auto first=v.index-v.index%v.perPage;
++        for(size_t i=first;i<v.total && i-first<v.perPage;++i){
++            const auto& item=items[ids[i]];
++            v.saved[i-first]={item.youtube,item.title,item.artist};
++        }
++        phone_ui.present(std::move(v),now);
++        return;
++    }
++    if(v.menu){
++        const auto scan=fm::radio_web::phone_sessions.load();
++        v.players=vicephone::fresh(scan,now)?int(scan&3u):-1;
++    }
++    const bool source=g_engine.station_index()==g_spotify_station && g_spotify_station>=0 && g_cfg.spotify;
++    const auto media=fm::spotify_state();
++    const bool pending=now<phone_changing_until || fm::radio_web::enabled()!=v.youtube;
++    const bool ready=source && !pending && media.target==1 && media.found;
++    if(ready){
++        if(v.menu && !media.title.empty()){
++            v.shuffle=fm::spotify_phone_shuffle(v.youtube);
++            v.repeat=media.repeat;
++        }
++        v.title=media.title;v.artist=media.artist;
++        if(!v.menu && !v.title.empty() && phone_saved_ready){
++            v.likeAvailable=true;
++            const auto& prev=phone_ui.view;
++            v.liked=(prev.likeAvailable && prev.revision==v.revision && prev.youtube==v.youtube &&
++               prev.title==v.title && prev.artist==v.artist)?prev.liked:phone_saved.has({v.youtube,v.title,v.artist});
++        }
++        v.playing=media.playing && !g_user_paused && g_active;
++        if(media.len_s>0){v.progress=float(media.pos_s/media.len_s);v.elapsed=media.pos_s;v.duration=media.len_s;}
++        if(!v.menu && g_cfg.cover_art && media.art && !media.title.empty()){
++            const auto key="m:"+media.title+'\x1f'+media.artist+'\x1f'+std::to_string(reinterpret_cast<size_t>(media.art.get()));
++            v.cover=g_cover.tick(key,{},media.art,"Vice Air phone artwork");
++            static std::weak_ptr<const fm::CoverImage> last;
++            if(v.cover && last.lock()!=v.cover){
++                logf("vice-phone: artwork ready (%d x %d)",v.cover->w,v.cover->h);
++                last=v.cover;
++            }
++        }
++    }
++    if(pending)v.mode="SWITCHING PLAYER";
++    else if(car && !g_custom_live && !g_custom_here)v.mode="TUNE TO CUSTOM";
++    else if(!source)v.mode="PRESS PLAY TO SELECT";
++    else if(!ready)v.mode="START A SONG IN THE APP";
++    else v.mode=std::string(car?"IN CAR":portable?"ON FOOT":g_custom_here?"RADIO":"ON FOOT")+
++        (v.playing?"  /  PLAYING":"  /  PAUSED");
++    phone_ui.present(std::move(v),now);
++}
+diff --git a/src/vice_phone_draw.hpp b/src/vice_phone_draw.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a23ea091e93e04315e0aec2fc78a2533e751ee9
+--- /dev/null
++++ b/src/vice_phone_draw.hpp
+@@ -0,0 +1,40 @@
++#pragma once
++
++#include <vise.h>
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <string>
++#include <string_view>
++#include <memory>
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include "cover_art.hpp"
++
++namespace vicephone {
++
++enum class Row { spotify, youtube, transport, previous, next, shuffle, repeat, theme, saved, exportPage, count };
++struct SavedRow { bool youtube=false; std::string title,artist; };
++struct View {
++    std::string title, artist, player, mode, note;
++    bool playing = false, youtube = false, xbox = true;
++    bool sunset=false, likeAvailable=false, liked=false, liking=false;
++    bool menu=false, repeat=false;
++    Row row=Row::transport;
++    bool searching=false,canReplay=false;
++    std::string query;
++    unsigned cursor=0;
++    bool library=false,confirmRemove=false,libraryReady=false;
++    size_t index=0,total=0,revision=0;
++    unsigned playlist=0,mix=1;
++    std::array<bool,4> members{};
++    static constexpr size_t perPage=5;
++    std::array<SavedRow,perPage> saved{};
++    int shuffle=-1, players=-1;
++    float progress = 0;
++    double elapsed=0,duration=0;
++    std::shared_ptr<const fm::CoverImage> cover;
++};
++
++} // namespace vicephone
+diff --git a/src/vice_playlist_page.hpp b/src/vice_playlist_page.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..4aa1a33891a6b31ca218e79496ca4c63ee4fd1cd
+--- /dev/null
++++ b/src/vice_playlist_page.hpp
+@@ -0,0 +1,134 @@
++#pragma once
++#include "vice_favorites.hpp"
++#include <array>
++#include <cstring>
++#include <string_view>
++
++namespace vicephone {
++namespace playlist_page {
++inline constexpr size_t limit=16u*1024u*1024u;
++inline constexpr char begin[]="<!doctype html>\n<!-- Vice Air local playlist export v1 -->\n";
++inline constexpr char end[]="</main></body></html>\n<!-- End Vice Air local playlist export v1 -->\n";
++
++inline std::string html(std::string_view s){
++    std::string out;
++    for(const char c:s){
++        switch(c){
++        case '&':out+="&amp;";break;
++        case '<':out+="&lt;";break;
++        case '>':out+="&gt;";break;
++        case '"':out+="&quot;";break;
++        case '\'':out+="&#39;";break;
++        default:out+=c;
++        }
++    }
++    return out;
++}
++inline std::string encode(std::string_view s){
++    constexpr char digits[]="0123456789ABCDEF";
++    std::string out;
++    for(const unsigned char c:s){
++        if((c>='A' && c<='Z') || (c>='a' && c<='z') || (c>='0' && c<='9') ||
++           c=='-' || c=='_' || c=='.' || c=='~')out+=char(c);
++        else{out+='%';out+=digits[c>>4];out+=digits[c&15];}
++    }
++    return out;
++}
++struct File {
++    HANDLE h=INVALID_HANDLE_VALUE;
++    File()=default;File(const File&)=delete;
++    ~File(){close();}
++    void close(){if(h!=INVALID_HANDLE_VALUE){CloseHandle(h);h=INVALID_HANDLE_VALUE;}}
++};
++inline bool store(const std::wstring& path,const std::string& data){
++    if(data.empty() || data.size()>limit)return false;
++    const auto lockName=path+L".lock";
++    File lock,old,out;
++    lock.h=CreateFileW(lockName.c_str(),GENERIC_WRITE|DELETE,0,nullptr,CREATE_NEW,
++                       FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,nullptr);
++    if(lock.h==INVALID_HANDLE_VALUE)return false;
++    old.h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
++                      FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
++    const bool replacing=old.h!=INVALID_HANDLE_VALUE;
++    if(!replacing && GetLastError()!=ERROR_FILE_NOT_FOUND)return false;
++    if(replacing){
++        BY_HANDLE_FILE_INFORMATION stat{};
++        if(GetFileType(old.h)!=FILE_TYPE_DISK || !GetFileInformationByHandle(old.h,&stat) ||
++           stat.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_READONLY) ||
++           stat.nNumberOfLinks!=1 || stat.nFileSizeHigh || stat.nFileSizeLow>limit ||
++           stat.nFileSizeLow<sizeof(begin)+sizeof(end)-2)return false;
++        char first[sizeof(begin)-1],last[sizeof(end)-1];
++        DWORD n=0;
++        if(!ReadFile(old.h,first,sizeof first,&n,nullptr) || n!=sizeof first || memcmp(first,begin,sizeof first) ||
++           SetFilePointer(old.h,-LONG(sizeof last),nullptr,FILE_END)==INVALID_SET_FILE_POINTER ||
++           !ReadFile(old.h,last,sizeof last,&n,nullptr) || n!=sizeof last || memcmp(last,end,sizeof last))return false;
++    }
++    const auto tmp=path+L"."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64())+L".tmp";
++    out.h=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
++    if(out.h==INVALID_HANDLE_VALUE)return false;
++    DWORD n=0;
++    const bool ok=WriteFile(out.h,data.data(),DWORD(data.size()),&n,nullptr) &&
++                  n==data.size() && FlushFileBuffers(out.h);
++    out.close();old.close();
++    if(ok && MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH |
++                         (replacing?MOVEFILE_REPLACE_EXISTING:0)))return true;
++    DeleteFileW(tmp.c_str());
++    return false;
++}
++} // namespace playlist_page
++
++inline bool export_page(const std::wstring& folder,const std::array<Favorites,4>& lists) noexcept try{
++    if(folder.empty() || folder.find(L'\0')!=std::wstring::npos)return false;
++    std::string out=playlist_page::begin;
++    out+=R"VA(<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
++<meta name="referrer" content="no-referrer">
++<meta http-equiv="x-dns-prefetch-control" content="off">
++<meta name="viewport" content="width=device-width,initial-scale=1">
++<title>Vice Air · Playlists</title>
++<style>
++*{box-sizing:border-box}body{margin:0;color:#f3f7ff;background:radial-gradient(ellipse at 86% 0,#3a295a,transparent 38rem),#091127;font:1rem/1.5 "Segoe UI",system-ui,sans-serif}
++main{max-width:58rem;margin:auto;padding:clamp(1rem,5vw,3rem)}header{position:relative;isolation:isolate;overflow:hidden;padding:clamp(1.4rem,5vw,3rem);border:1px solid #58416f;background:linear-gradient(120deg,#12213a 25%,#35234b 80%,#752e63);border-radius:1.7rem}
++header:before{content:"";position:absolute;right:-1rem;bottom:-5rem;width:16rem;height:16rem;z-index:-1;border-radius:50%;background:repeating-linear-gradient(transparent 0 12px,#392355 12px 17px),linear-gradient(#ffbb66,#ff548e 55%,#7535b6)}
++header:after{content:"";z-index:-1;position:absolute;inset:0;background:linear-gradient(90deg,#12213a 10%,#172036ed 48%,transparent)}
++small{color:#52f5de;text-transform:uppercase;font-weight:750;letter-spacing:.19em}h1{font-size:clamp(2.4rem,7vw,4.6rem);line-height:1.05;letter-spacing:-.05em;margin:.55rem 0 1.2rem}
++p{margin:0;color:#c6d4eb}header p{max-width:62%}section{margin:2.3rem 0}h2{font-size:1.35rem;display:flex;align-items:baseline;gap:.7rem;margin:0 0 .8rem}h2 span{font-size:.9rem;font-weight:500;color:#ffba8a}
++ol{margin:0;padding:0;list-style:none;background:#101d36;border-radius:1.1rem;border:1px solid #273556}
++li{display:flex;align-items:center;justify-content:space-between;padding:1.1rem 1.3rem;gap:1rem}li+li{border-top:1px solid #263858}li div{min-width:0;overflow-wrap:anywhere}strong,bdi{display:block}li div>bdi{color:#b8cce3;font-size:.94rem}
++a{flex:none;text-decoration:none;font-size:.9rem;font-weight:650;padding:.55rem .85rem;border-radius:2rem;color:#6fffe5;background:#14383e}a.y{color:#ffa2cb;background:#412344}a:hover,a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
++section p{padding:1rem 1.25rem;border-radius:1rem;border:1px dashed #405077}footer{color:#9db2ce;font-size:.9rem}
++@media(max-width:38rem){header p{max-width:none}header:after{background:#12213abf}li{align-items:flex-start;flex-direction:column;gap:.7rem}a{min-height:44px;padding:.7rem 1rem}}
++</style>
++</head><body><main>
++<header><small>Vice Air · On this PC</small><h1>Playlists</h1>
++<p>Pick a song to search for its title and artist. Choose the recording you want in the music player, then press Play.</p></header>
++)VA";
++    constexpr const char* labels[]={"Saved on PC","Mix 1","Mix 2","Mix 3"};
++    for(size_t i=0;i<lists.size();++i){
++        const auto& songs=lists[i].list();
++        out+="<section><h2>";out+=labels[i];out+="<span>"+std::to_string(songs.size());
++        out+=songs.size()==1?" track</span></h2>":" tracks</span></h2>";
++        if(songs.empty())out+=i?"<p>Add a song to this mix in Vice Air to get started.</p>":"<p>Save a track in Vice Air to see it here.</p>";
++        else{
++            out+="<ol>\n";
++            for(const auto& song:songs){
++                out+="<li><div><strong><bdi>"+playlist_page::html(song.title)+"</bdi></strong>";
++                if(!song.artist.empty())out+="<bdi>"+playlist_page::html(song.artist)+"</bdi>";
++                out+="</div><a target=\"_blank\" rel=\"noopener noreferrer\" ";
++                out+=song.youtube?"class=\"y\" href=\"https://music.youtube.com/search?q=":"href=\"https://open.spotify.com/search/";
++                out+=playlist_page::encode(song.title);
++                if(!song.artist.empty())out+="%20"+playlist_page::encode(song.artist);
++                out+=song.youtube?"\">Search YouTube Music ↗</a></li>\n":"\">Search Spotify ↗</a></li>\n";
++                if(out.size()>playlist_page::limit)return false;
++            }
++            out+="</ol>";
++        }
++        out+="</section>\n";
++    }
++    out+="<footer>Saved locally · Newest first. Only opening a search link sends the song title and artist to that service.</footer>\n";
++    out+=playlist_page::end;
++    return playlist_page::store(folder+L"\\Vice Air Playlists.html",out);
++}catch(...){return false;}
++} // namespace vicephone
+diff --git a/src/vice_surface.hpp b/src/vice_surface.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c27a8110ce60561b9f36e65c2b8082c45fc5dfa8
+--- /dev/null
++++ b/src/vice_surface.hpp
+@@ -0,0 +1,152 @@
++#pragma once
++// Handset target sequence and phone input list adapted from dazacode/phone-kit,
++// mod/dazacode.phone-kit/scripts/phone_kit_runtime.luau (MIT), with thanks
++// to vise-trailer and Palmshift for discovering the handset approach.
++/*
++MIT License
++
++Copyright (c) 2026 dazacode
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++*/
++#include <vise_game.hpp>
++#include <vise_natives.hpp>
++#include <cstdint>
++
++namespace vicephone {
++namespace nh=vise::natives;
++using Handle=vise::NativeHandle;
++
++// Script-thread only. Keep ownership of our target entirely separate from the
++// screen the game assigned. The currently held entity can change during a call.
++struct Surface {
++    int32_t id=0, original=0;
++    Handle device{};
++    unsigned warm=0;
++    bool attached=false,confirmed=false,closing=false;
++    uint64_t began=0,swap_at=0,settle_until=0,restore_at=0;
++    const char* reason="idle";
++    bool fail(const char* what){ reason=what; return false; }
++
++    template<class Inv> static Handle handset(const Inv& inv,Handle ped){
++        if(!ped.valid())return {};
++        const auto model=inv.template try_call<uint32_t>(nh::MOBILE::_GET_MOBILE_PHONE_MODEL_FOR_PED,ped);
++        if(!model || !*model)return {};
++        for(const auto hand:{nh::ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND,
++                             nh::ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND}){
++            const auto h=inv.template try_call<Handle>(hand,ped);
++            if(!h || !h->valid())continue;
++            const auto held=inv.template try_call<uint32_t>(nh::ENTITY::GET_ENTITY_MODEL,*h);
++            if(held && *held==*model)return *h;
++        }
++        return {};
++    }
++    template<class Inv> static auto screen(const Inv& inv,Handle which){
++        return inv.template try_call<int32_t>(nh::HUD::_GET_ENTITY_RENDER_TARGET_ID,which,0);
++    }
++    template<class Inv> bool assign(const Inv& inv,int32_t target){
++        return inv.template try_call<int32_t>(nh::GRAPHICS::_UPDATE_RENDER_TARGET_ON_ENTITY,
++                                               device,0,target).has_value();
++    }
++    template<class Inv> static void shield(const Inv& inv){
++        // Only while using the phone. Keep Back and transport off the underlying grid.
++        static constexpr uint32_t controls[]={
++            0x911CB09E,0x0DC15ADD,0x6319DB71,0x4403F97F,0xB1DA5574,0x05CA7C52,
++            0xAD7FCC5B,0x1AF81D9E,0xA65EBAB4,0x65F9EC5B,0x82A9B758,0xDEB34313,
++            0x43DBF61F,0x37933367,0xC7B5340A,0x308588E6,0x22A3B800,0x156F7119,
++            0xD596CFB0,0x771D6E13,0x7C0162C0,0x4CF871D0,
++            0xFBD7B3E6,0xA4DB0458,0x6DB8C62F,0xCBD5B26E,0xE624C062,0xE885EF16,
++            0x110AD1D2,0x91E9231C,0x17BEC168
++        };
++        for(auto control:controls) inv.invoke_void(nh::PAD::DISABLE_CONTROL_ACTION,0,control,false);
++    }
++    template<class Inv> bool retire(const Inv& inv,uint64_t now){
++        if(!id){began=0;return true;}
++        closing=true;
++        if(attached){
++            const auto exists=inv.template try_call<bool>(nh::ENTITY::DOES_ENTITY_EXIST,device);
++            if(!exists)return true; // unavailable is not evidence it is safe to free
++            if(*exists){
++                const auto current=screen(inv,device);
++                if(!current || *current<=0)return true;
++                if(*current==id || (!confirmed && *current==original && !restore_at)){
++                    if(!restore_at || now-restore_at>=200){
++                        if(assign(inv,original))restore_at=now;
++                    }
++                    // It may take several ticks for the display to be released.
++                    return true;
++                }
++                // Another app can take the phone. Never clobber its display.
++            }
++            attached=false;confirmed=false;
++        }
++        if(!settle_until)settle_until=now+500;
++        if(now>=settle_until && inv.invoke_void(nh::GRAPHICS::_DEALLOCATE_RENDER_TARGET,id))
++            *this=Surface{};
++        return true;
++    }
++    template<class Inv> bool step(const Inv& inv,Handle ped,bool active,uint64_t now,
++                                  uint64_t picture,uint32_t textureHash){
++        if(!active || closing)return retire(inv,now);
++        if(!began)began=now;
++        if(!picture || !textureHash){
++            if(now-began>2500)return fail("no handset image");
++            return true;
++        }
++        auto held=handset(inv,ped);
++        if(!held.valid()){
++            if(!id && now-began<1500)return true;
++            return fail("no matching phone in hand");
++        }
++        if(id && held!=device)return fail("handset changed");
++        if(!id){
++            auto created=inv.template try_call<int32_t>(nh::GRAPHICS::_ALLOCATE_RENDER_TARGET,690,1206,28,false);
++            if(!created || *created<=0)return fail("handset target allocation failed");
++            id=*created;device=held;
++        }
++        if(attached){
++            auto current=screen(inv,device);
++            if(current && *current==id)confirmed=true;
++            // Some runners continue returning the original slot even after
++            // the new image is visible. An unchanged slot is not a takeover.
++            else if(current && *current>0 && (confirmed || *current!=original))
++                return fail("handset changed owners");
++        }
++        const auto normal=inv.template try_call<int32_t>(nh::HUD::GET_DEFAULT_SCRIPT_RENDERTARGET_RENDER_ID);
++        if(!normal || *normal<0 || *normal==id)return fail("default display unavailable");
++        if(!inv.invoke_void(nh::HUD::SET_TEXT_RENDER_ID,id))return fail("cannot address handset");
++        // No allocations, callbacks or early returns until the previous render target is restored.
++        const bool sent=inv.invoke_void(nh::GRAPHICS::_DRAW_SCRIPT_SPRITE_WITH_UV,picture,textureHash,
++            .5f,.5f,1.f,1.f,0.f,255,255,255,255,0.f,0.f,1.f,1.f);
++        if(!inv.invoke_void(nh::HUD::SET_TEXT_RENDER_ID,*normal)){
++            inv.invoke_void(nh::HUD::SET_TEXT_RENDER_ID,*normal);
++            return fail("cannot restore default draw target");
++        }
++        if(!sent)return fail("handset draw failed");
++        if(!attached && ++warm>=3){
++            const auto previous=screen(inv,device);
++            if(!previous || *previous<=0 || *previous==id)return fail("original phone display unavailable");
++            original=*previous;
++            if(!assign(inv,id))return fail("handset assignment failed");
++            swap_at=now;attached=true;
++        }
++        return true;
++    }
++};
++} // namespace vicephone
+diff --git a/src/vice_theme.hpp b/src/vice_theme.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1bc68e4bacd753c0a4cc8a291abb305a84ecb07
+--- /dev/null
++++ b/src/vice_theme.hpp
+@@ -0,0 +1,24 @@
++#pragma once
++#include <windows.h>
++#include <string>
++
++namespace vicephone {
++// Private to the phone. Never let a theme change rewrite the radio settings.
++struct Theme {
++    bool loaded=false, sunset=false;
++    std::wstring path;
++    void load(const std::wstring& folder){
++        if(loaded || folder.empty())return;
++        path=folder+L"\\vice-air-phone.ini";
++        wchar_t name[32]{};
++        GetPrivateProfileStringW(L"phone",L"theme",L"White",name,32,path.c_str());
++        sunset=(_wcsicmp(name,L"Sunset")==0);
++        loaded=true;
++    }
++    bool toggle(){
++        sunset=!sunset;
++        return loaded && WritePrivateProfileStringW(L"phone",L"theme",
++            sunset?L"Sunset":L"White",path.c_str())!=FALSE;
++    }
++};
++} // namespace vicephone
+diff --git a/src/windows_dj.hpp b/src/windows_dj.hpp
+index 7740844c38dcc9ebaab0b6854f58e63b399bc508..8aebfc1e8212015fc13219fd475a612054724fa5 100644
+--- a/src/windows_dj.hpp
++++ b/src/windows_dj.hpp
+@@ -18,24 +18,35 @@ namespace fm::dj {
+ inline std::atomic<float> music_energy{0.f};
+ constexpr unsigned rate = 48000;
+ constexpr size_t maximum = rate * 12;
+-enum class Break { none, line };
++enum class Break { none, line, bulletin, reaction };
+ 
+ // One update per metadata change. Album art refreshes should never start a break.
+ struct Schedule {
+     int station = -1;
+     std::string previous;
+-    double settled = 0, cooldown = 0;
+-    void leave() { station = -1; previous.clear(); settled = 0; }
+-    Break tick(int source, const std::string& identity, double dt, bool safe, int spacing) {
++    double listening = 0, settled = 0, cooldown = 0;
++    bool reaction = false;
++    void leave() { station = -1; previous.clear(); reaction = false; settled = 0; }
++    Break tick(int source, const std::string& identity, double dt, bool safe, int interval, int spacing) {
+         if (source < 0) { leave(); return Break::none; }
+         if (source != station) { leave(); station = source; previous = identity; }
+         dt = std::clamp(dt, 0., 0.25);
++        listening += dt;
+         settled += dt;
+         cooldown = std::max(0., cooldown - dt);
+         const bool changed = !previous.empty() && !identity.empty() && identity != previous;
+         if (!identity.empty() && identity != previous) previous = identity;
++        if (reaction) {
++            reaction = false;
++            if (safe) { cooldown = spacing; return Break::reaction; }
++            return Break::none;
++        }
+         if (!changed || !safe || settled < 5.0 || cooldown > 0) return Break::none;
+         cooldown = spacing;
++        if (interval > 0 && listening >= 60.0 * interval) {
++            listening = 0;
++            return Break::bulletin;
++        }
+         return Break::line;
+     }
+ };
+@@ -53,7 +64,7 @@ class Host {
+     bool stop = false;
+     std::wstring dir,song,artist;
+     int request = 0;
+-    unsigned general = 0;
++    unsigned general = 0, news = 0;
+     std::atomic<float> requested_level{.70f};
+     float level=.70f;
+     int voice_id=1;
+@@ -61,11 +72,40 @@ class Host {
+     std::vector<int16_t> clip;
+     size_t pos = 0;
+     float amount = 0.f;
++    // 30 alternate local reads followed by 8 returns for each studio host.
++    // All clips are rendered before distribution. Only the voice worker reads PCM.
++    std::wstring news_bank;
++    bool expanded=false;
++    std::array<bool,30> original_next{};
++    bool extra_clip(int n) {
++        if(n<0 || n>=46)return false;
++        FILE* f=nullptr;
++        if(_wfopen_s(&f,news_bank.c_str(),L"rb") || !f)return false;
++        uint32_t header[48]{};
++        const bool valid=fread(header,sizeof(uint32_t),48,f)==48 && header[0]==0x324E4156u;
++        const auto from=header[1+n],to=header[2+n];
++        bool ok=valid && from>=sizeof(header) && to>from && to<=sizeof(header)+46*maximum*2 &&
++                !(from%2 || to%2) && to-from>=4800 && to-from<=maximum*2 && !fseek(f,long(from),SEEK_SET);
++        if(ok){
++            clip.resize((to-from)/2);
++            ok=fread(clip.data(),2,clip.size(),f)==clip.size();
++        }
++        fclose(f);return ok;
++    }
+     bool load(int id,int voice) {
++        if(expanded && id>=1001 && id<=1030){
++            auto& use_original=original_next[id-1001];
++            use_original=!use_original;
++            if(use_original && extra_clip(id-1001))return true;
++        }
++        if(expanded && voice && id<=-9 && id>=-16){
++            if(extra_clip(30+(voice==2?8:0)+(-id-9)))return true;
++            id+=8; // fall back to the original studio bank if files disappeared
++        }
+         wchar_t name[40];
+         const bool local=id>=1001;
+         if(local)swprintf_s(name,L"\\local\\local-%03d.pcm",id-1000);
+-        else swprintf_s(name,L"\\general-%03d.pcm",id);
++        else swprintf_s(name,L"\\%s-%03d.pcm", id<0 ? L"news" : L"general", id<0 ? -id : id);
+         const auto bank=local ? dir : voice==0 ? dir+L"\\..\\dj" : dir+(voice==2 ? L"\\female" : L"\\male");
+         FILE* fp = nullptr;
+         if (_wfopen_s(&fp,(bank+name).c_str(),L"rb") || !fp) return false;
+@@ -100,7 +140,13 @@ public:
+     bool start(const std::wstring& directory,int percent,unsigned seed) {
+         if (loader.joinable()) return false;
+         dir=directory; stop=false;
+-        general=seed%100;
++        general=seed%100; news=seed%40;
++        news_bank=dir+L"\\..\\..\\..\\scripts\\vice-air\\ViceAirNews.bank";
++        FILE* pack=nullptr;uint32_t magic=0;
++        expanded=!_wfopen_s(&pack,news_bank.c_str(),L"rb") && pack &&
++                 fread(&magic,4,1,pack)==1 && magic==0x324E4156u;
++        if(pack)fclose(pack);
++        original_next.fill(false);
+         set_level(percent);
+         FILE* legacy=nullptr;
+         original=(!_wfopen_s(&legacy,(dir+L"\\..\\dj\\general-001.pcm").c_str(),L"rb") && legacy);
+@@ -119,13 +165,14 @@ public:
+     int error() {return failure.exchange(0);}
+     void set_level(int percent) {requested_level.store(std::clamp(percent,0,100)*.01f);}
+     int voice(int preference) const {return preference==0 && original ? 0 : preference==2 ? 2 : 1;}
+-    int speak(int preference=1,int forced=0,bool filter=true) {
++    int speak(bool after,int preference=1,int forced=0,bool filter=true) {
+         if(!loader.joinable() || busy() || requested_level.load()<=0.f) return 0;
+         std::lock_guard<std::mutex> guard(lock);
+         voice_id=voice(preference);
+         int id=forced;
+         if (forced>=1001 && forced<=1030) {} // local bulletin, shared by both studio hosts
+         else if(forced<0 || forced>(voice_id?80:100))return 0;
++        else if(after) id=-int((news=(news+17)%(voice_id ? (expanded?16u:8u) : 40u))+1);
+         else if(!forced) {
+             // A coprime stride visits the whole rotation before repeating a line.
+             do {
+diff --git a/tests/menu_native_checks.inc b/tests/menu_native_checks.inc
+index 33d1930bd8117e9faeee48237b7600095ac1ca22..de08ec5e2ec4585bde0f2bbace1c50e380114e6c 100644
+--- a/tests/menu_native_checks.inc
++++ b/tests/menu_native_checks.inc
+@@ -116,9 +116,9 @@ static int check_native_radio(){
+         REQUIRE(help.find("Saves automatically.")==std::string::npos);
+     }
+     REQUIRE(!field("pad_scrub_hold") && ix("pad_scrub_hold")==n.items().size());
+-    REQUIRE(expected==104 && hidden==31);
++    REQUIRE(expected==105 && hidden==31);
+     for (auto id:{"dj_enabled","dj_voice","dj_voice_percent","dj_spacing_seconds","dj_local_updates",
+-                  "dj_local_minutes","dj_youtube_web"}){
++                  "dj_local_minutes","dj_news_minutes","dj_youtube_web"}){
+         const auto r=row(id);
+         const auto section=std::string(id)=="dj_youtube_web" ? "PLAYER CONTROLS" : "DJ & NEWS";
+         REQUIRE(r.tab=="PLAYBACK" && r.section==section && r.enabled);
+@@ -130,6 +130,7 @@ static int check_native_radio(){
+     REQUIRE(row("dj_voice").help.find("Fennec pack")!=std::string::npos);
+     REQUIRE(row("dj_spacing_seconds").step==10 && row("dj_spacing_seconds").minimum==10 && row("dj_spacing_seconds").maximum==590);
+     REQUIRE(row("dj_voice_percent").maximum==100 && row("dj_voice_percent").label=="DJ volume (%)");
++    REQUIRE(row("dj_news_minutes").help.find("Off")!=std::string::npos && row("dj_news_minutes").maximum==120);
+     REQUIRE(row("dj_local_minutes").minimum==1 && row("dj_local_minutes").maximum==29);
+     REQUIRE(row("dj_youtube_web").kind==NativeRow::choice && row("dj_youtube_web").label=="Music player: YouTube Music");
+     for(auto id:{"player.pause","player.next","player.prev","player.next_source","player.prev_source"}){
+diff --git a/tests/menu_spotify_live_checks.inc b/tests/menu_spotify_live_checks.inc
+index 1618957c7eec1ba023cce4d2af187666b45b137b..d0f5513f1324677e4b49169e29e8c95eb2c645c2 100644
+--- a/tests/menu_spotify_live_checks.inc
++++ b/tests/menu_spotify_live_checks.inc
+@@ -42,7 +42,8 @@ static int check_spotify_live(const fs::path &root) {
+         auto check_host=[](const Config& c,bool changed){
+             return c.dj_enabled==!changed && c.dj_voice==(changed?2:1) &&
+                    c.dj_voice_percent==(changed?50:70) && c.dj_spacing_seconds==(changed?110:30) &&
+-                   c.dj_local_updates==!changed && c.dj_local_minutes==(changed?15:3);
++                   c.dj_local_updates==!changed && c.dj_local_minutes==(changed?15:3) &&
++                   c.dj_news_minutes==(changed?20:0);
+         };
+         REQUIRE(check_host(g_cfg,false) && g_cfg.dj_youtube_web);
+         REQUIRE(save("dj_youtube_web","1","0").empty());
+@@ -50,13 +51,14 @@ static int check_spotify_live(const fs::path &root) {
+         struct HostEdit {const char *key,*value;};
+         const HostEdit edits[]={{"dj_enabled","0"},{"dj_voice","2"},{"dj_voice_percent","50"},
+                                 {"dj_spacing_seconds","110"},{"dj_local_updates","0"},
+-                                {"dj_local_minutes","15"}};
++                                {"dj_local_minutes","15"},{"dj_news_minutes","20"}};
+         for(const auto& e:edits) REQUIRE(save(e.key,fm::menu::field(e.key)->def.c_str(),e.value).empty());
+         REQUIRE(check_host(g_cfg,true) && check_host(load_config(path),true));
+         REQUIRE(!g_cfg.dj_youtube_web && !load_config(path).dj_youtube_web && g_user_paused);
+         REQUIRE(!save("dj_voice","2","3").empty() && !save("dj_voice_percent","50","101").empty());
+         REQUIRE(!save("dj_spacing_seconds","110","9").empty() && !save("dj_spacing_seconds","110","601").empty());
+         REQUIRE(!save("dj_local_minutes","15","0").empty() && !save("dj_local_minutes","15","31").empty());
++        REQUIRE(!save("dj_news_minutes","20","121").empty() && !save("dj_news_minutes","20","-1").empty());
+         REQUIRE(check_host(g_cfg,true) && check_host(load_config(path),true));
+         for(const auto& e:edits) REQUIRE(save(e.key,e.value,fm::menu::field(e.key)->def.c_str()).empty());
+         REQUIRE(save("dj_youtube_web","0","1").empty() && load_config(path).dj_youtube_web && g_cfg.dj_youtube_web);
+diff --git a/tests/menu_test.cpp b/tests/menu_test.cpp
+index f6b9da3b1cfe99796e75914482ddca2d7b92a2ef..c3b9292c397f45a2af2f4eef19fd8a926bf73c29 100644
+--- a/tests/menu_test.cpp
++++ b/tests/menu_test.cpp
+@@ -262,6 +262,8 @@ static int spotify_preview_flow() {
+     m.choose();
+     T(m.view().rows==std::vector<std::string>({"Fennec","Studio male","Studio female"}));
+     m.move(1);m.choose();T(values(ini).at("dj_voice")=="2" && browse(voice) && value()=="Studio female");
++    T(browse(*field("dj_news_minutes")) && value()=="Off");
++    m.change(1);m.flush_slider();T(browse(*field("dj_news_minutes")) && value()=="1 min");
+     T(browse(*field("dj_spacing_seconds")) && value()=="30 s");
+     m.change(1);m.flush_slider();T(browse(*field("dj_spacing_seconds")) && value()=="40 s");
+     T(browse(*field("dj_voice_percent")) && value()=="70%");
+@@ -308,6 +310,8 @@ static int spotify_preview_flow() {
+     T(!apply("dj_voice",3) && apply("dj_voice",0));
+     T(apply("dj_spacing_seconds",50) && n.update(UINT64_MAX) && values(ini).at("dj_spacing_seconds")=="60");
+     T(apply("dj_local_minutes",4) && n.update(UINT64_MAX) && values(ini).at("dj_local_minutes")=="5");
++    T(apply("dj_news_minutes",10) && n.update(UINT64_MAX) && values(ini).at("dj_news_minutes")=="10");
++    T(apply("dj_news_minutes",0) && n.update(UINT64_MAX) && values(ini).at("dj_news_minutes")=="0");
+     T(apply("spotify_exit_y",0) && !apply("spotify_double_tap",0));
+     T(!n.items().at(index("spotify_double_tap")).enabled);
+     T(apply("spotify_exit_y",1) && apply("spotify_double_tap",0));
+@@ -493,7 +497,7 @@ int main(int argc, char **argv) {
+     T(field("radio_clock")->label=="Radio Clock" && field("radio_clock")->def=="1");
+     T(field("pause_when_unfocused")->label=="Pause when unfocused" && field("pause_when_unfocused")->def=="0");
+     T(values(cfg).at("radio_clock")=="1" && values(cfg).at("pause_when_unfocused")=="0");
+-    T(keys.size() == 135 && !keys.count("pad_scrub_hold"));
++    T(keys.size() == 136 && !keys.count("pad_scrub_hold"));
+     T(keys.count("key_add_youtube") == 0 && keys.count("pad_add_youtube") == 0);
+     T(field("now_playing") && field("now_playing")->def == "1" && valid(*field("now_playing"), "2"));
+     T(field("now_playing_x")->tier == Tier::ini && field("now_playing_y")->tier == Tier::ini);
+diff --git a/tests/vise_compat_test.cpp b/tests/vise_compat_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..24e1f5f558c0a1bf07ff49cfcdb874a186de23c7
+--- /dev/null
++++ b/tests/vise_compat_test.cpp
+@@ -0,0 +1,115 @@
++// Offline checks for VISE 0.9: its pause handler is recognised, its broken pause row is not used, and the HUD's
++// fonts reach its scripts folder at the right size. Argument: the radio's data folder (package/plugins/...).
++#include <vise.h>
++#include "../src/menu_vise_route.hpp"
++#include "../src/menu_vise_pause.hpp"
++#include "../src/hud_font.hpp"
++#include <cmath>
++#include <cstdio>
++
++#define REQUIRE(x) do { if(!(x)){std::fprintf(stderr,"Failed at %d: %s\n",__LINE__,#x);return 1;} } while(0)
++
++__declspec(noinline) int handler(void* a,void* b){
++    volatile char room[256]{};              // a real frame, so the function has unwind data as VISE's does
++    room[0]=char(reinterpret_cast<uintptr_t>(a));
++    std::snprintf(const_cast<char*>(room),sizeof room,"%p%p",a,b);
++    return room[1];
++}
++
++int route(){
++    namespace ui=fm::pause_row::vise_route;
++    const auto self=GetModuleHandleW(nullptr);
++    auto* page=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2000,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
++    REQUIRE(page);
++    // The game's entry with VISE 0.9's five byte jump, and the stub it goes to.
++    constexpr unsigned char game[16]={0x56,0x57,0x53,0x48,0x83,0xec,0x30,0x48,0x89,0xcf,0x48,0x89,0xd6,0x8b,0x49,0x1c};
++    const auto build=[&](uintptr_t to){
++        std::memcpy(page,game,sizeof game);
++        page[0]=0xe9;
++        const int32_t d=0x1000-5;
++        std::memcpy(page+1,&d,4);
++        constexpr unsigned char jump[]={0xff,0x25,0,0,0,0};
++        std::memcpy(page+0x1000,jump,6);
++        std::memcpy(page+0x1006,&to,8);
++    };
++    const auto fn=reinterpret_cast<uintptr_t>(&handler);
++    build(fn);
++    REQUIRE(ui::near_callback(self,page)==fn);
++    REQUIRE(ui::near_callback(nullptr,page)==0);
++    REQUIRE(ui::near_callback(GetModuleHandleW(L"kernel32.dll"),page)==0);   // another module's function
++    REQUIRE(ui::resolve(page)==0);                                          // no vise_core.dll here
++    build(fn+1);
++    REQUIRE(ui::near_callback(self,page)==0);                               // not a function's start
++    build(reinterpret_cast<uintptr_t>(page));
++    REQUIRE(ui::near_callback(self,page)==0);                               // not in a module
++    for(size_t i=5;i<16;++i){
++        build(fn);
++        page[i]^=1;
++        REQUIRE(ui::near_callback(self,page)==0);                           // not this game function
++    }
++    build(fn);
++    page[0x1001]=0x15;
++    REQUIRE(ui::near_callback(self,page)==0);                               // not a jump
++    build(fn);
++    const int32_t far_away=0x7fffff00;
++    std::memcpy(page+1,&far_away,4);
++    (void)ui::near_callback(self,page);                                     // must not read unmapped memory
++    std::memcpy(page,game,sizeof game);
++    REQUIRE(ui::near_callback(self,page)==0);                               // the untouched game
++    VirtualFree(page,0,MEM_RELEASE);
++    std::puts("PASS VISE 0.9 pause handler recognised, everything else refused");
++    return 0;
++}
++
++int rows(){
++    using fm::pause_row::api15::PausePage;
++    vise_host_api_v1 host{};
++    host.abi_major=1;
++    for(const unsigned minor:{5u,6u,7u,8u,9u}){ host.abi_minor=minor; REQUIRE(PausePage::passes_press(&host)); }
++    for(const unsigned minor:{10u,11u,20u}){ host.abi_minor=minor; REQUIRE(!PausePage::passes_press(&host)); }
++    REQUIRE(!PausePage::passes_press(nullptr));
++    std::puts("PASS VISE's own row up to 0.8, the radio's row from 0.9");
++    return 0;
++}
++
++int fonts(const std::filesystem::path& data){
++    namespace hf=fm::hud_font;
++    namespace fs=std::filesystem;
++    const auto theme=data/"radio-menu-theme";
++    REQUIRE(std::fabs(hf::file_ratio(theme/"body.ttf")-1.2666f)<.001f);
++    REQUIRE(std::fabs(hf::file_ratio(theme/"heading.ttf")-1.3086f)<.001f);
++    const auto scripts=fs::temp_directory_path()/("gta6cr-hud-"+std::to_string(GetCurrentProcessId()));
++    auto r=hf::prepare(theme,scripts);
++    const auto out=scripts/hf::kDir;
++    size_t pictures=0;
++    for(const auto& e:fs::directory_iterator(theme/"prompts"))pictures+=e.path().extension()==".png";
++    REQUIRE(r.body>1.2f && r.heading>1.3f && pictures>0 && size_t(r.pictures)==pictures);
++    REQUIRE(fs::file_size(out/"body.ttf")==fs::file_size(theme/"body.ttf"));
++    REQUIRE(hf::prepare(theme,scripts).pictures==r.pictures);               // again, over the same files
++    // A replaced font, and a broken one (its spare is used).
++    const auto mine=scripts/"user"/"radio-menu-theme";
++    fs::create_directories(mine);
++    fs::create_directories(scripts/"user"/"fonts");
++    fs::copy_file(theme/"heading.ttf",mine/"body.ttf");
++    fs::copy_file(data/"fonts"/"BarlowCondensed-Bold.ttf",scripts/"user"/"fonts"/"BarlowCondensed-Bold.ttf");
++    std::ofstream(mine/"heading.ttf",std::ios::binary)<<"not a font at all, only text";
++    r=hf::prepare(mine,scripts);
++    REQUIRE(std::fabs(r.body-1.3086f)<.001f && std::fabs(r.heading-1.2f)<.001f);
++    REQUIRE(fs::file_size(out/"body.ttf")==fs::file_size(theme/"heading.ttf"));
++    r=hf::prepare(scripts/"nowhere"/"radio-menu-theme",scripts);
++    REQUIRE(r.body==0 && r.heading==0 && r.pictures==0);
++    REQUIRE(hf::prepare({},scripts).body==0 && hf::prepare(theme,{}).body==0);
++    // Cut short at every length: never read past the end.
++    std::ifstream f(theme/"body.ttf",std::ios::binary);
++    std::vector<unsigned char> whole{std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};
++    for(size_t n=0;n<2000;++n)(void)hf::line_ratio({whole.begin(),whole.begin()+n});
++    std::error_code ec;
++    fs::remove_all(scripts,ec);
++    std::puts("PASS HUD fonts and button pictures copied for VISE, sizes converted");
++    return 0;
++}
++
++int wmain(int n,wchar_t** a){
++    if(n<2){std::fputs("usage: gta6cr_vise_compat <radio data folder>\n",stderr);return 2;}
++    return route() || rows() || fonts(a[1]);
++}

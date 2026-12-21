@@ -1,0 +1,39 @@
+VICE AIR   /   OPTIONAL FENNEC IMPORTER   •   Windows x64
+21 December 2026   •   Vice Air contributors   •   GPL-3.0-or-later
+
+The Fennec is MathGus's host. This is a local converter. It does not contain
+his recordings or voice sample. Use a copy you have permission to use.
+No changes to your game are made by the converter.
+
+1. Visit the author's contribution for the source and credits
+   https://github.com/kunaiss/GTA-6-Custom-Radio-Station/pull/80
+   Tested pack revision a35d247d7b19223889a4e952db346c12c584eddd
+   https://github.com/kunaiss/GTA-6-Custom-Radio-Station/tree/a35d247d7b19223889a4e952db346c12c584eddd/package/plugins/gta6-custom-radio/linux-bridge/host/packs/mathgus
+   Extract the pack with its lines.json, voice.wav and audio folder.
+   Keep it separate from the game. The importer hashes the existing reference
+   file to find recordings. No voice is trained or cloned.
+
+2. With Python 3.11+ for Windows, open a terminal in this extracted folder.
+   Install the two dependencies and run the importer.
+
+   py -m pip install numpy soundfile==0.14.0
+   py import_fennec.py
+
+   Choose the mathgus folder, then a separate empty output folder. The importer
+   creates dj with 100 host lines and 40 news returns. It refuses to overwrite
+   any existing dj folder. No network access is used by the converter.
+
+3. Close the runner and game. Back up any plugins\gta6-custom-radio\dj folder
+   somewhere outside the game. Copy the newly created dj folder into
+   plugins\gta6-custom-radio. Leave dj-r4 alone. Start R4 or P4, go to
+   Pause > Custom Radio > Playback > DJ & news, enable Radio DJ and choose
+   Fennec under DJ voice. Allow time for a song change.
+
+4. To undo, choose a Studio voice. With the game closed move the new dj
+   folder out and restore your previous dj folder if you had one.
+
+Keep converted recordings private. This package licenses the importer code
+only. The original station, voice and scripts belong to their creators.
+See MathGus's host/README.md for credits. This tool uses the pack's filename
+convention, 48 kHz mono Opus audio, level adjustment and a 5 ms edge fade.
+No warranty. Report issues without uploading audio or personal paths.

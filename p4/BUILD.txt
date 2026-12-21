@@ -1,0 +1,42 @@
+Vice Air Radio Phone P4 • modified by jon2281 and contributors, 2026-12-21.
+GPL-3.0-or-later. No warranty. See LICENSE. Retain notices and supply
+corresponding source with redistributed modified code. Components keep their
+own licenses, including dazacode/phone-kit (MIT notice in vice_surface.hpp),
+VISE (MIT), MinHook, the bundled decoder libraries and radio-native.
+Thanks to kunaiss, mastersword64, letilav0, gcardoso93, MathGus, Switchbladd,
+dazacode, vise-trailer, Palmshift and the other upstream contributors.
+FruityMusic by hadobedo inspired the phone. Developed with OpenAI Codex.
+Base license https://github.com/kunaiss/GTA-6-Custom-Radio-Station/commit/3e3dbe31709684580069f3ead23dd02d525af2a6
+
+This changes the radio plugin, the phone display, transport, capture, news,
+local bookmarks, theme, input handling and compatibility with the VISE HUD.
+The public version omits game-derived news exclusion data. No recordings,
+game data, user files or upstream .asi are included. The source tree includes
+the radio code, dependencies in the upstream repo, build files, tests and
+the changed radio.ini. The unchanged station_table.inc input and package
+data come from the upstream checkout below. Keep them local.
+
+To build from the pinned project, use Visual Studio 2022 x64 C++ tools,
+Git, Windows SDK, CMake, Rust and the VISE SDK as described in R4-SOURCE.txt.
+Run in a fresh working directory with these two source patches available.
+
+git clone https://github.com/kunaiss/GTA-6-Custom-Radio-Station.git radio
+cd radio
+git checkout 1611dcc19b1865d064e83963eb59d6f5effb78c9
+git apply ../Custom-Radio-R4-v1.9.2.patch.txt
+git apply ../R4-to-Phone-P4.patch.txt
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="<VISE SDK>"
+cmake --build build --config Release --target gta6-custom-radio gta6cr_vise_abi
+build\Release\gta6cr_vise_abi.exe build\modules\Release\gta6-custom-radio.asi
+
+Alternatively, overlay Source\Radio on that upstream checkout and copy the
+supplied radio.ini to package\plugins\gta6-custom-radio before configuring.
+The R4 and P4 patches reproduce the source edits. New binaries may differ.
+Installer source is PhoneSetup.cs, built with the .NET Framework x64 csc.exe
+/nologo /optimize+ /debug- /platform:x64 /target:winexe
+/r:System.Windows.Forms.dll /out:"Vice Air Phone Setup.exe" PhoneSetup.cs
+The optional shell icon uses vice-air.png. The Phone.delta format is Windows
+MSDelta CreateDeltaW with DELTA_FILE_TYPE_RAW, default flags, a verified
+public R4 .asi as input and the new Release .asi as target. The old, new,
+delta and icon hashes in the supplied installer source are specific to
+this build. Recompute these for your own builds and test restore offline.

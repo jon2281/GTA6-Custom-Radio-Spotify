@@ -1,0 +1,32 @@
+VICE AIR   /   NEWS DESK   •   46 optional recordings for Phone P4
+21 December 2026   •   Vice Air contributors   •   GPL-3.0-or-later
+
+30 extra local reports and 8 more returns for each of the two studio hosts.
+These alternate takes cover existing situations. They do not add a live news
+service. Fennec can use the local reports with his own after-news replies.
+
+1. Install Phone P4 over public R4. Close the game and runner.
+2. Open the runner folder that contains plugins and scripts. Find
+   scripts\vice-air\vice-air.png. Put ViceAirNews.bank beside that image.
+   If a bank already exists, keep a backup outside the runner first.
+3. In Pause > Custom Radio > Playback > DJ & news, enable Radio DJ and
+   Local updates. The next local clip may use either take. To hear studio
+   returns after a game broadcast, choose Studio male or Studio female and
+   enable Game news interval with game audio on. A bulletin is not guaranteed.
+4. To undo, close the game and move ViceAirNews.bank out. Restore your old
+   bank if applicable. This does not change radio.ini or your music.
+
+No game audio, third-party recordings or speech model is distributed.
+Scripts and offline recordings by the Vice Air contributors, assisted by
+OpenAI Codex. Rendered with Kokoro-82M (Apache-2.0) using af_bella for local
+news and am_michael and af_heart for the studios.
+https://huggingface.co/hexgrad/Kokoro-82M
+https://github.com/thewh1teagle/kokoro-onnx
+
+Source includes the scripts, renderer, clip manifest and packer. The P2 file
+names identify the original recording session. To render fresh clips, work in
+a copy with a fresh manifest, Python, NumPy, kokoro-onnx, ONNX Runtime and
+the two local model files named by render.py. Pass the model directory as
+the argument to render.py and run pack-news.ps1 on the resulting 46 clips.
+The included manifest describes the exact clips used for this release.
+No warranty. See LICENSE.
