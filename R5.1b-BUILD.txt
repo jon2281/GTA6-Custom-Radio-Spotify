@@ -1,0 +1,52 @@
+Vice Air Radio R5.1b • modified by jon2281 and contributors, 2026-12-21.
+GPL-3.0-or-later. No warranty. See LICENSE. Retain notices and supply
+corresponding source with redistributed modified code. Components keep their
+own licenses, including dazacode/phone-kit (MIT notice in vice_surface.hpp),
+VISE (MIT), MinHook, the bundled decoder libraries and radio-native.
+Thanks to kunaiss, mastersword64, letilav0, gcardoso93, MathGus, Switchbladd,
+dazacode, vise-trailer, Palmshift and the other upstream contributors.
+FruityMusic by hadobedo inspired the phone. Developed with OpenAI Codex.
+Base license https://github.com/kunaiss/GTA-6-Custom-Radio-Station/commit/3e3dbe31709684580069f3ead23dd02d525af2a6
+
+Vice Air R5.1b for Custom Radio 2.0.0, Windows x64
+Based on https://github.com/kunaiss/GTA-6-Custom-Radio-Station/tree/18b6a8bb56175f7543440a0975bce0203790d281
+Changes include the dual-player phone, audio handoff, DJ, playback and
+station controls, settings, local library and tests. This is a community build.
+
+Build with Git, Visual Studio 2022 x64 C++ tools, the Windows SDK, CMake,
+stable Rust x86_64-pc-windows-msvc and the VISE SDK with lib\cmake\VISE.
+Use a clean working directory. The upstream revision supplies its unmodified
+logo, known_items.inc, media fixtures and package resources. You can use
+the patch or copy the supplied Radio tree over that checkout. Do not stack
+the P4 or R4 patches on this version. The private presence flag stays off.
+
+git clone https://github.com/kunaiss/GTA-6-Custom-Radio-Station.git source
+git -C source checkout 18b6a8bb56175f7543440a0975bce0203790d281
+git -C source apply --check ../Custom-Radio-v2.0.0-to-Vice-Air-R5.1b.patch.txt
+git -C source apply ../Custom-Radio-v2.0.0-to-Vice-Air-R5.1b.patch.txt
+cmake -S source -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="<VISE SDK>"
+cmake --build build --config Release --target gta6-custom-radio gta6cr_vise_abi gta6cr_menu_integration gta6cr_playback_tests
+build\Release\gta6cr_vise_abi.exe build\modules\Release\gta6-custom-radio.asi
+
+Windows ignores directory case. Use a separate work directory so that
+your checkout named source and the unzipped folder named Source do not
+overlap. Copy the patch from the ZIP into the parent of the checkout first.
+For tests put RunChecks.ps1 under tests beside the source and build folders.
+In the Visual Studio x64 PowerShell, run
+.\tests\RunChecks.ps1 -SdkInclude "<VISE SDK>\include"
+
+From the ZIP's Source folder in a Command Prompt, build the utilities with
+%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /optimize+ /debug- /platform:x64 /target:winexe /r:System.Windows.Forms.dll /out:"Vice Air R5.1b Setup.exe" Setup.cs
+%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /optimize+ /debug- /platform:x64 /target:winexe /r:System.Windows.Forms.dll /out:RadioWeb.exe RadioWeb.cs
+
+The setup uses MSDelta raw binary differences. The official extracted ASI
+is the input, and the built public ASI is the target. Rebuilds may differ.
+Verified public source patch against the revision above. SHA-256 values
+Base    AED0E92A571E8016C2F01FCEE06EF29751F5EB3BE216C558990207128367A8A0
+Target  BFEA8D38175AAB02EE0BEE1A17922826A2FBE9E2C79CC186D00AF3F734DDBAEF
+Delta   2D688982C0722EEF466A66FCD44D0BE1ABC0B17F5359D537AD9C88114E73A2F9
+
+The original Studio recordings, scripts, credits and helper are from Vice
+Air R4. See Studio/CREDITS.txt and the JSON and C# sources. No game audio,
+Fennec recordings, account files, user library or personal configuration.
+Direct public R5 Preview 1 upgrades use Upgrade.delta with SHA-256 3F1D5393BE2DD048E59DCAC2A648F1F792A2B18AC0BBA6E1B89FF97B5AE8C10B and the public preview ASI C23C110A36AD0C04F5B62F2B16EAF0E89E33AB902D6E222DA1D312F635142CB0 as input.

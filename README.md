@@ -2,22 +2,28 @@
 
 Play Spotify desktop or YouTube Music through your car speakers. Keep the music beside a parked car, lower it for conversations and let a local DJ take the mic between tracks.
 
-[**Downloads**](#downloads) · [**R5 first drive**](R5.md) · [**Phone walkthrough**](docs/README.md) · [**DJ and news**](#dj-and-news) · [**Roadmap**](docs/ROADMAP.md)
+[**Downloads**](#downloads) · [**R5.1b first drive**](R5.1b.md) · [**Phone walkthrough**](docs/README.md) · [**DJ and news**](#dj-and-news) · [**Roadmap**](docs/ROADMAP.md)
 
 ## Downloads
 
-### R5 Preview 1 · Custom Radio 2.0.0
+### R5.1b · Custom Radio 2.0.0 · Windows x64
 
-**[First drive and installation guide](R5.md)** · [Release notes](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r5-preview1) · [Checksums](R5-SHA256SUMS.txt) · [Source changes](Custom-Radio-v2.0.0-to-Vice-Air-R5.patch.txt)
+[**Install or upgrade**](R5.1b.md#install-or-upgrade) · [Test results](R5.1b.md#test-results) · [Release notes](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r5.1b) · [Checksum](R5.1b-SHA256SUMS.txt) · [Source patch](Custom-Radio-v2.0.0-to-Vice-Air-R5.1b.patch.txt)
 
-Try the Vice Air phone and Studio hosts with the new station wheel. Start with **Custom**, then try **Vice Air Spotify** and **Vice Air Music** as separate stations. This is a Windows x64 playtest. In-game feedback is welcome.
+**Tested in-game with Spotify desktop and YouTube Music.** We heard smooth playback and track changes on our test PC. R5.1b moves YouTube Music volume checks off the audio thread and improves buffering before and after ignition. The phone, local mixes, DJ, news and parked-car fade are included.
 
-| R5 download | What to choose | Downloads |
+| Download | What to choose | Downloads |
 | --- | --- | --- |
-| [**R5 Preview 1**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5-preview1/Vice-Air-R5-preview1-Windows-x64.zip) | Phone and Studio included. Requires stock 2.0.0, or public R4 / P4 plus an untouched 2.0.0 ASI. | ![R5 downloads](https://img.shields.io/github/downloads/jon2281/Vice-Air-Radio/r5-preview1/Vice-Air-R5-preview1-Windows-x64.zip?label=downloads&displayAssetName=false&labelColor=132438&cacheSeconds=300&color=ff71a4) |
+| [**R5.1b**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5.1b/Vice-Air-R5.1b-Windows-x64.zip) | Main installer. Upgrade directly from public R5 Preview 1 or stock 2.0.0. Public R4 / P4 also need the original 2.0.0 ASI. | [Release assets](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r5.1b) |
 | [**Vice Air News**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5-preview1/Vice-Air-News-R5.zip) | Optional station with 30 fictional reports from News Desk. Enable Multiple stations. | ![News station downloads](https://img.shields.io/github/downloads/jon2281/Vice-Air-Radio/r5-preview1/Vice-Air-News-R5.zip?label=downloads&displayAssetName=false&labelColor=132438&cacheSeconds=300&color=51f6e3) |
 
-### Previous downloads · R4 and Phone P4
+[**Try the first drive →**](R5.1b.md#drive-1--one-station) · [Phone controls](docs/README.md) · [Optional audio](docs/README.md#optional-audio) · [Build instructions](R5.1b-BUILD.txt)
+
+### Previous downloads · R5 Preview 1, R4 and Phone P4
+
+| Earlier build | What to choose | Downloads |
+| --- | --- | --- |
+| [**R5 Preview 1**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5-preview1/Vice-Air-R5-preview1-Windows-x64.zip) | Previous playtest. [Preview guide](R5.md) · [Release notes](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r5-preview1) | ![R5 downloads](https://img.shields.io/github/downloads/jon2281/Vice-Air-Radio/r5-preview1/Vice-Air-R5-preview1-Windows-x64.zip?label=downloads&displayAssetName=false&labelColor=132438&cacheSeconds=300&color=ff71a4) |
 
 **Windows x64 · Community preview** for [kunaiss’s Custom Radio 1.9.2](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/releases/tag/v1.9.2). Install R4 first. Phone P4 includes selected fixes from 1.9.3 and development builds, but its installer still checks for the exact public R4 plugin. If you already use another base version, keep your working installation backed up.
 
@@ -48,7 +54,7 @@ The counters track ZIP downloads on GitHub and can take time to refresh. They do
 
 ## First drive
 
-*Earlier R4 and Phone P4 instructions. For Custom Radio 2.0.0 see the [R5 guide](R5.md).*
+*Earlier R4 and Phone P4 instructions. For Custom Radio 2.0.0 see the [R5.1b guide](R5.1b.md).*
 
 1. **Back up.** Close the game and runner. Save a copy of your plugins and settings. Start from official Custom Radio 1.9.2 on standalone VISE. Restore any earlier Vice Air preview first.
 2. **Install R4.** Extract the entire R4 ZIP. Read `START HERE.txt`, open **Custom Radio R4 Setup.exe** and select `plugins\gta6-custom-radio.asi`. The unsigned installer verifies the base, creates backups and preserves your existing `radio.ini`. Keep the extracted folder for Restore.
