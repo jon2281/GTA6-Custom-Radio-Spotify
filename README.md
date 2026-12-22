@@ -14,7 +14,7 @@ Play Spotify desktop or YouTube Music through your car speakers. Keep the music 
 
 | Download | What to choose | Downloads |
 | --- | --- | --- |
-| [**R5.1b**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5.1b/Vice-Air-R5.1b-Windows-x64.zip) | Main installer. Upgrade directly from public R5 Preview 1 or stock 2.0.0. Public R4 / P4 also need the original 2.0.0 ASI. | [Release assets](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r5.1b) |
+| [**R5.1b**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5.1b/Vice-Air-R5.1b-Windows-x64.zip) | Main installer. Upgrade directly from public R5 Preview 1 or stock 2.0.0. Public R4 / P4 also need the original 2.0.0 ASI. | ![R5.1b downloads](https://img.shields.io/github/downloads/jon2281/Vice-Air-Radio/r5.1b/Vice-Air-R5.1b-Windows-x64.zip?label=downloads&displayAssetName=false&labelColor=132438&cacheSeconds=300&color=ff71a4) |
 | [**Vice Air News**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5-preview1/Vice-Air-News-R5.zip) | Optional station with 30 fictional reports from News Desk. Enable Multiple stations. | ![News station downloads](https://img.shields.io/github/downloads/jon2281/Vice-Air-Radio/r5-preview1/Vice-Air-News-R5.zip?label=downloads&displayAssetName=false&labelColor=132438&cacheSeconds=300&color=51f6e3) |
 
 [**Try the first drive →**](R5.1b.md#drive-1--one-station) · [Phone controls](docs/README.md) · [Optional audio](docs/README.md#optional-audio) · [Build instructions](R5.1b-BUILD.txt)
