@@ -19,6 +19,17 @@ Play Spotify desktop or YouTube Music through your car speakers. Keep the music 
 
 [**Try the first drive →**](R5.1b.md#drive-1--one-station) · [Phone controls](docs/README.md) · [Optional audio](docs/README.md#optional-audio) · [Build instructions](R5.1b-BUILD.txt)
 
+### After Hours · R5.2 Preview 1 · Untested in-game
+
+[**Preview guide and rollback**](R5.2-preview1.md) · [Release notes](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r5.2-preview1) · [Checksums](R5.2-preview1-SHA256SUMS.txt) · [Source](Custom-Radio-v2.0.0-to-Vice-Air-R5.2-preview1.patch.txt)
+
+The Studio hosts have 110 new lines and 12 new returns from the news. The reporter has 60 new local updates. The DJ remembers which clips played across restarts. Expect adult language and fictional sponsors.
+
+| Optional download | What to choose | Downloads |
+| --- | --- | --- |
+| [**After Hours**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5.2-preview1/Vice-Air-R5.2-preview1-Windows-x64.zip) | Install public R5.1b first. Choose Studio Male or Studio Female for the new host scripts. | ![After Hours downloads](https://img.shields.io/github/downloads/jon2281/Vice-Air-Radio/r5.2-preview1/Vice-Air-R5.2-preview1-Windows-x64.zip?label=downloads&displayAssetName=false&labelColor=132438&cacheSeconds=300&color=ff71a4) |
+| [**The Fennec**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5.2-preview1/Vice-Air-Fennec-Original.zip) | 100 original links and 40 returns by [MathGus Radio](https://mathgus.github.io/), [shared with permission](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/pull/80#issuecomment-7930044245). Already installed? Keep your copy. | ![Fennec downloads](https://img.shields.io/github/downloads/jon2281/Vice-Air-Radio/r5.2-preview1/Vice-Air-Fennec-Original.zip?label=downloads&displayAssetName=false&labelColor=132438&cacheSeconds=300&color=51f6e3) |
+
 ### Previous downloads · R5 Preview 1, R4 and Phone P4
 
 | Earlier build | What to choose | Downloads |
@@ -106,6 +117,8 @@ For quieter music while people talk, open **Playback → Speech fades**. The num
 
 ## DJ and news
 
+[After Hours](R5.2-preview1.md) expands the Studio catalog below. The original counts apply to R5.1b and earlier.
+
 > “Vice City has two seasons. Boat show, and boat in your living room.”
 > — Vice Air studio host
 
@@ -116,7 +129,7 @@ Open **Playback → DJ & news**. Choose a voice, adjust its volume and spacing, 
 | R4 studio | Two studio voices share 80 original lines. Each has eight returns from the news. Spoken song IDs use an installed Windows voice when a usable title is available. |
 | Local reporter | 30 reports respond to time, weather, broad area and police attention. The reporter cannot identify your exact crime or mission. |
 | News Desk for P4 | 30 alternate reports and eight new returns per studio voice. Install the bank beside the phone icon. |
-| Fennec | Import your own compatible MathGus recordings. The importer contains no voices. Without a compatible pack, the host falls back to Studio male. |
+| Fennec | Use the optional original pack above or import compatible MathGus recordings. Without a compatible pack, the host falls back to Studio male. |
 
 [**Set up optional voices, news and game bulletins →**](docs/README.md#optional-audio)
 
