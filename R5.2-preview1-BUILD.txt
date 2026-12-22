@@ -1,0 +1,65 @@
+Vice Air Radio R5.2 Preview 1 • modified by jon2281 and contributors, 2026-12-22.
+GPL-3.0-or-later. No warranty. See LICENSE. Retain notices and supply
+corresponding source with redistributed modified code. Components keep their
+own licenses, including dazacode/phone-kit (MIT notice in vice_surface.hpp),
+VISE (MIT), MinHook, the bundled decoder libraries and radio-native.
+Thanks to kunaiss, mastersword64, letilav0, gcardoso93, MathGus, Switchbladd,
+dazacode, vise-trailer, Palmshift and the other upstream contributors.
+FruityMusic by hadobedo inspired the phone. Developed with OpenAI Codex.
+Base license https://github.com/kunaiss/GTA-6-Custom-Radio-Station/commit/3e3dbe31709684580069f3ead23dd02d525af2a6
+
+Vice Air R5.2 Preview 1 for Custom Radio 2.0.0, Windows x64
+Based on https://github.com/kunaiss/GTA-6-Custom-Radio-Station/tree/18b6a8bb56175f7543440a0975bce0203790d281
+Changes include the dual-player phone, audio handoff, DJ, playback and
+station controls, settings, local library and tests. This is a community build.
+
+Build with Git, Visual Studio 2022 x64 C++ tools, the Windows SDK, CMake,
+stable Rust x86_64-pc-windows-msvc and the VISE SDK with lib\cmake\VISE.
+Use a clean working directory. The upstream revision supplies its unmodified
+logo, known_items.inc, media fixtures and package resources. You can use
+the patch or copy the supplied Radio tree over that checkout. Do not stack
+the P4 or R4 patches on this version. The private presence flag stays off.
+
+git clone https://github.com/kunaiss/GTA-6-Custom-Radio-Station.git source
+git -C source checkout 18b6a8bb56175f7543440a0975bce0203790d281
+git -C source apply --check ../Custom-Radio-v2.0.0-to-Vice-Air-R5.2-preview1.patch.txt
+git -C source apply ../Custom-Radio-v2.0.0-to-Vice-Air-R5.2-preview1.patch.txt
+cmake -S source -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="<VISE SDK>"
+cmake --build build --config Release --target gta6-custom-radio gta6cr_vise_abi gta6cr_menu_integration gta6cr_playback_tests
+build\Release\gta6cr_vise_abi.exe build\modules\Release\gta6-custom-radio.asi
+
+Windows ignores directory case. Use a separate work directory so that
+your checkout named source and the unzipped folder named Source do not
+overlap. Copy the patch from the ZIP into the parent of the checkout first.
+For tests put RunChecks.ps1 under tests beside the source and build folders.
+In the Visual Studio x64 PowerShell, run
+.\tests\RunChecks.ps1 -SdkInclude "<VISE SDK>\include"
+
+From the ZIP's Source folder in a Command Prompt, build the installer with
+%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /optimize+ /debug- /platform:x64 /target:winexe /r:System.Windows.Forms.dll /out:"Vice Air R5.2 Preview 1 Setup.exe" Setup.cs
+The installer applies Upgrade.delta with Windows MSDelta to the public
+R5.1b plugin only. Keep the published R5.1b Studio bank and settings.
+Rebuilt binaries may differ. The public source patch was checked against
+the upstream tree. SHA-256 for the distributed files, starting with the
+R5.1b input and R5.2 Preview 1 target
+
+Base    BFEA8D38175AAB02EE0BEE1A17922826A2FBE9E2C79CC186D00AF3F734DDBAEF
+Target  A81EF4ECC2EF01F1574F3030326836DBB79840E43859CD68757CFFEE436CC65C
+Delta   34475D81AD8DE9AC05952513A79D3B0A14434A19FED1FF945844D4E780C861B9
+Assets  29324E775C221768648285AAA200BDB210E911E72CFC7639D3A1B500766ECD61
+Setup   D3F226E939874D76B4E8A6766A89C107ECFE43F28664737E8126286F751D3AA7
+
+After Hours scripts and original performances
+Both JSON files retain their original R4 entries first. The last 110
+general lines and 12 returns are new. The last 60 reports follow the same
+30 local trigger IDs in two rounds. Adult language and fictional sponsors.
+See Studio-CREDITS.txt for Kokoro-82M and kokoro-onnx attribution. No game
+recordings, Fennec audio, reference voice, account data or song history.
+
+To render independently install numpy, onnxruntime, kokoro-onnx and supply
+kokoro-v1.0.int8.onnx and voices-v1.0.bin under your models directory.
+Create an empty AfterHours directory and put ASCII VAAH5201 in bank.txt.
+From Source run for each of male, female, local, substituting the last word
+python render.py MODELS_DIRECTORY AfterHours . male
+The 48 kHz mono recordings are pre-rendered. No model runs during play.
+See Radio/tests/dj_rotation_test.cpp for the standalone rotation check.
