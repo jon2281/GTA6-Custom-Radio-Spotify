@@ -2,7 +2,31 @@
 
 [Radio guide](../README.md) · [Phone walkthrough](README.md) · [Development thread](https://github.com/jon2281/Vice-Air-Radio/issues/1)
 
-## Where P4 stands
+## R5.2 Preview 1 · Untested in-game
+
+[After Hours setup and listening test](../R5.2-preview1.md) · [Share feedback](https://github.com/jon2281/Vice-Air-Radio/issues/1)
+
+- **Available now** — 110 new Studio links, 12 new returns per host, 60 local reads and rotation history across restarts. The original Fennec pack is an optional separate download with [MathGus](https://mathgus.github.io/) credited.
+- **Offline checks passed** — both Studio voices, saved rotation, reaction cooldowns, damaged history, news cues, upgrade and restore. A pack detection issue found in testing was fixed before publishing.
+- **Next listening pass** — compare voice and music levels, listen for repeats after reloading, check timing after news and report any words clipped by the next track. Spotify and YouTube Music results below apply to R5.1b.
+- **Exploring** — additional opt-in voice scripts and offline line packs. Live headline feeds and live generation are outside this preview.
+
+## R5.1b · Released
+
+[Download R5.1b](https://github.com/jon2281/Vice-Air-Radio/releases/tag/r5.1b) · [Upgrade guide](../R5.1b.md) · [Test results](../R5.1b.md#test-results)
+
+The Windows build now uses Custom Radio 2.0.0. We tested playback and track changes in-game with Spotify desktop and YouTube Music. The dedicated YouTube Music window uses a background mixer check. Both players benefit from changes to buffering and sample-rate handling.
+
+### What to test next
+
+- Drive for at least ten minutes with each player. Note any skip and the approximate time.
+- Try a news break, pause and resume, then park and return to the car.
+- Switch players with both open. Check the phone title, artwork and playback controls.
+- Compare speaker and headphone output. If Spotify skips, check whether long mixer scans coincide with the skip before changing its capture path.
+
+[Share results in the development thread](https://github.com/jon2281/Vice-Air-Radio/issues/1). Remove personal paths, account information and song history from log excerpts.
+
+## Earlier Phone P4 results
 
 Phone P4 is a Windows test preview built on public R4. It brings the player onto the handset, adds two themes and introduces a local music library with three mixes. It also incorporates [Custom Radio 1.9.3’s display and menu fixes](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/releases/tag/v1.9.3), [audio rate detection](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/commit/68383e0c2f44c213903d9bf12103cc73e0c24136) and [a short grace period for radio reentry](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/commit/ecb8f6b3ea7ed3cc26496622b1622bff402064d9). The last two came from development work. Vice Air limits the grace period to the same car and resets its rate estimate when the source process changes.
 

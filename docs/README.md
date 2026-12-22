@@ -2,7 +2,11 @@
 
 ![Vice Air Radio](vice-air.svg)
 
-# Phone P4 walkthrough
+# Vice Air phone walkthrough
+
+**[R5.1b installer and first drive](../R5.1b.md)** · [Test results](../R5.1b.md#test-results)
+
+R5.1b includes the phone. Skip the separate P4 installer if you use R5.1b. The examples below show the shared controls with the P4 artwork.
 
 Try this while parked. Allow a few seconds for the active music player to report its title and artwork. The screens below come from P4’s actual renderer with sample metadata. The record sleeve is Vice Air’s fallback when the player has no cover art.
 
@@ -53,6 +57,10 @@ These lists contain bookmarks only. They don’t save audio, sync account Likes,
 
 ## Optional audio
 
+### After Hours · R5.2 Preview 1
+
+[Install the untested preview](../R5.2-preview1.md) over public R5.1b. Under **Playback → DJ & news**, choose Studio Male or Studio Female to hear the expanded catalog. The reporter can also play with Fennec. When changing Studio voices, the DJ keeps your place in the same script list.
+
 ### News Desk
 
 With P4 installed and the game closed, extract the News Desk ZIP and copy **ViceAirNews.bank** to `scripts\vice-air`, beside `vice-air.png`. Back up an existing bank first. Enable **Playback → DJ & news → Radio DJ** and **Local updates**. Alternate takes rotate over time. Removing the bank restores the R4 selection.
@@ -64,6 +72,12 @@ With P4 installed and the game closed, extract the News Desk ZIP and copy **Vice
 **Game news interval** is a separate experiment. Zero keeps it off. With game audio enabled and a powered car tuned to Custom, try one minute for a short test. A track change makes a search possible. It may skip a bulletin, pick another spoken segment or briefly interrupt music. The public package excludes game audio and the game-derived advertising list.
 
 ### Fennec by MathGus
+
+[**Download the original voice pack**](https://github.com/jon2281/Vice-Air-Radio/releases/download/r5.2-preview1/Vice-Air-Fennec-Original.zip) · [MathGus Radio](https://mathgus.github.io/) · [Creator permission](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/pull/80#issuecomment-7930044245)
+
+Close the game and extract the ZIP. If already installed, keep your existing pack. Otherwise back up any previous **dj** folder outside the game, then copy **dj** into **plugins/gta6-custom-radio** beside **dj-r4**. Select **Playback → DJ & news → DJ voice → Fennec**. The 140 original recordings are ready to play. No conversion is needed.
+
+#### Alternative for an existing source pack
 
 The optional [importer](https://github.com/jon2281/Vice-Air-Radio/releases/download/phone-p4/Vice-Air-Fennec-Importer-P4.zip) works offline on a compatible pack you have permission to use. It contains **no voice recordings**. See [the original project](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/pull/80) and the exact revision in **START HERE.txt**.
 
